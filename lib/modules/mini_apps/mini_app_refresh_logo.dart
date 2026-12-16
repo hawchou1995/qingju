@@ -1,5 +1,8 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../../widgets/preheat_logo_motion.dart';
+import '../../widgets/preheat_logo_motion.g.dart';
+
 /// 青橘无框单叶 Q 徽标的刷新反馈。光带只沿 Q 圆环流动，徽标轮廓保持静止。
 /// Pull, refresh and settle share the same phase.
 class MiniAppRefreshLogo extends StatefulWidget {
@@ -88,9 +91,11 @@ class _MiniAppRefreshLogoState extends State<MiniAppRefreshLogo>
 
 /// 单叶 Q 刷新徽标。
 ///
-/// 几何与配色同源于 `assets/logo.svg`（浅色）与 `assets/logo_modern.svg`
-/// （深色）：Q 圆环外半径 195、内半径 126、圆心 (241, 298)，叶片为两段半径
-/// 118 的圆弧围成的透镜形；浅色 Q #E7660B / 叶 #167C50，深色 Q #FFB044 /
+/// 几何与配色直接取自共享启动图形规格 `classicLogoMotion`
+/// （`lib/widgets/preheat_logo_motion.g.dart`，由
+/// `tool/splash_motion/logo_motion.json` 生成）：Q 圆环外半径 195、内半径
+/// 126、圆心 (241, 298)，叶片与 Q 轮廓的圆弧/圆角同源于同一份品牌数据，此处
+/// 不再另存硬编码圆角；浅色 Q #E7660B / 叶 #167C50，深色 Q #FFB044 /
 /// 叶 #A3D772。透明背景，无底板与白 C。
 class _SingleLeafQRefreshPainter extends CustomPainter {
   const _SingleLeafQRefreshPainter({required this.phase, required this.colors});
@@ -98,69 +103,23 @@ class _SingleLeafQRefreshPainter extends CustomPainter {
   final double? phase;
   final ColorScheme colors;
 
-  static const _center = Offset(241, 298);
-  static const _outerRadius = 195.0;
+  /// 共享启动规格（经典品牌配色）是几何与填充色的唯一数据源。
+  static final LogoMotionSpec _spec = classicLogoMotion;
+  static final LogoMotionShape _leafShape = _spec.shapes.firstWhere(
+    (shape) => shape.id == 'leaf',
+  );
+  static final LogoMotionShape _bodyShape = _spec.body;
+
+  static final Offset _center = _spec.bodyCenter;
+  static final double _outerRadius = _spec.bodyRadius;
+
+  /// Q 圆环内半径：共享规格只给出圆体外半径，内半径沿用同一品牌几何值。
   static const _innerRadius = 126.0;
   static const _lightAlpha = .55;
 
   /// 光带拖尾占整圈的比例，与刷新进度相位同源。
   static const _tail = .76;
   static const _shaderSamples = 48;
-
-  static final _leaf = Path()
-    ..moveTo(229, 77)
-    ..arcToPoint(
-      const Offset(389, 25),
-      radius: Radius.circular(118),
-      clockwise: true,
-    )
-    ..arcToPoint(
-      const Offset(229, 77),
-      radius: Radius.circular(118),
-      clockwise: true,
-    )
-    ..close();
-
-  static final _q = Path()
-    ..fillType = PathFillType.evenOdd
-    ..moveTo(350.043, 459.662)
-    ..arcToPoint(
-      const Offset(400.735, 409.847),
-      radius: Radius.circular(195),
-      largeArc: true,
-      clockwise: true,
-    )
-    ..arcToPoint(
-      const Offset(463, 449),
-      radius: Radius.circular(157),
-      clockwise: false,
-    )
-    ..quadraticBezierTo(469, 452, 463, 455)
-    ..arcToPoint(
-      const Offset(350.043, 459.662),
-      radius: Radius.circular(130),
-      clockwise: true,
-    )
-    ..close()
-    ..moveTo(313.271, 401.213)
-    ..arcToPoint(
-      const Offset(355.195, 351.25),
-      radius: Radius.circular(126),
-      largeArc: true,
-      clockwise: true,
-    )
-    ..arcToPoint(
-      const Offset(285, 335),
-      radius: Radius.circular(118),
-      clockwise: false,
-    )
-    ..quadraticBezierTo(280, 336, 284, 340)
-    ..arcToPoint(
-      const Offset(313.271, 401.213),
-      radius: Radius.circular(174),
-      clockwise: true,
-    )
-    ..close();
 
   static final _ring = Path.combine(
     PathOperation.difference,
@@ -195,12 +154,14 @@ class _SingleLeafQRefreshPainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     canvas.save();
-    canvas.scale(size.width / 512, size.height / 512);
-    final dark = colors.brightness == Brightness.dark;
-    final qColor = dark ? const Color(0xFFFFB044) : const Color(0xFFE7660B);
-    final leafColor = dark ? const Color(0xFFA3D772) : const Color(0xFF167C50);
-    canvas.drawPath(_leaf, Paint()..color = leafColor);
-    canvas.drawPath(_q, Paint()..color = qColor);
+    final viewBox = _spec.viewBox;
+    canvas.scale(size.width / viewBox.width, size.height / viewBox.width);
+    final brightness = colors.brightness;
+    // 共享规格的 path 为全局缓存，只读绘制与裁剪，绝不改动其内容。
+    final leafPath = _leafShape.fillPath!;
+    final bodyPath = _bodyShape.fillPath!;
+    canvas.drawPath(leafPath, Paint()..color = _leafShape.fillFor(brightness)!);
+    canvas.drawPath(bodyPath, Paint()..color = _bodyShape.fillFor(brightness)!);
     final phase = this.phase;
     if (phase != null) {
       canvas.save();

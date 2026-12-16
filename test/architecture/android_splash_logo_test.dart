@@ -58,13 +58,19 @@ void main() {
     };
   }
 
+  /// 提取填色路径：启动屏 AVD 命名为 `leaf_fill`/`body_fill`（另有
+  /// `*_stroke` 描线路径，无 fillColor 会被跳过）；自适应图标矢量不带
+  /// android:name，按 `fillType="evenOdd"` 区分果身与叶片。
   Map<String, String> fillPaths(String xml) {
     final out = <String, String>{};
     for (final chunk in xml.split('<path')) {
-      final name = RegExp(r'android:name="(\w+)"').firstMatch(chunk)?.group(1);
+      final rawName = RegExp(r'android:name="(\w+)"').firstMatch(chunk)?.group(1);
       final color = RegExp(r'android:fillColor="(#\w+)"').firstMatch(chunk);
       final data = RegExp(r'android:pathData="([^"]+)"').firstMatch(chunk);
-      if (name == null || color == null || data == null) continue;
+      if (color == null || data == null) continue;
+      final name = rawName != null
+          ? rawName.replaceFirst(RegExp(r'_(fill|stroke)$'), '')
+          : (chunk.contains('android:fillType="evenOdd"') ? 'body' : 'leaf');
       out[name] = _normalizePath(data.group(1)!);
       out['${name}_color'] = color.group(1)!;
     }
@@ -627,23 +633,60 @@ _Extent _extent(String xml) {
           cx = args[4];
           cy = args[5];
         case 'A':
-          final rx = args[0], ry = args[1];
-          final large = args[3] != 0, sweep = args[4] != 0;
-          final x = args[5], y = args[6];
-          final r = math.max(rx, ry);
-          final dx = x - cx, dy = y - cy;
-          final d = math.sqrt(dx * dx + dy * dy);
-          final mx = (cx + x) / 2, my = (cy + y) / 2;
-          final half = r * r - d * d / 4;
-          final h = half > 0 ? math.sqrt(half) : 0.0;
-          final sign = large != sweep ? 1.0 : -1.0;
-          final ox = d == 0 ? 0.0 : -dy / d * h * sign;
-          final oy = d == 0 ? 0.0 : dx / d * h * sign;
-          include(mx + ox - r, my + oy - r);
-          include(mx + ox + r, my + oy + r);
-          include(x, y);
-          cx = x;
-          cy = y;
+          {
+            final rx = args[0], ry = args[1];
+            final large = args[3] != 0, sweep = args[4] != 0;
+            final x = args[5], y = args[6];
+            // 圆弧端点参数化求圆心，只纳入真正落在弧段内的 0/90/180/270°
+            // 极值点（品牌路径 rx == ry 且旋转为 0，等价于圆）。
+            final r = math.max(rx, ry);
+            final dx = x - cx, dy = y - cy;
+            final d = math.sqrt(dx * dx + dy * dy);
+            include(cx, cy);
+            include(x, y);
+            if (d > 0 && r > 0) {
+              final half = r * r - d * d / 4;
+              final h = half > 0 ? math.sqrt(half) : 0.0;
+              final mx = (cx + x) / 2, my = (cy + y) / 2;
+              final sign = large != sweep ? 1.0 : -1.0;
+              final ox = -dy / d * h * sign;
+              final oy = dx / d * h * sign;
+              final acx = mx + ox, acy = my + oy;
+              final start = math.atan2(cy - acy, cx - acx);
+              final end = math.atan2(y - acy, x - acx);
+              var delta = end - start;
+              if (sweep) {
+                while (delta <= 0) {
+                  delta += 2 * math.pi;
+                }
+              } else {
+                while (delta >= 0) {
+                  delta -= 2 * math.pi;
+                }
+              }
+              for (var k = 0; k < 4; k++) {
+                final angle = k * math.pi / 2;
+                var t = angle - start;
+                if (sweep) {
+                  while (t < 0) {
+                    t += 2 * math.pi;
+                  }
+                } else {
+                  while (t > 0) {
+                    t -= 2 * math.pi;
+                  }
+                }
+                if (sweep ? t <= delta : t >= delta) {
+                  include(
+                    acx + r * math.cos(angle),
+                    acy + r * math.sin(angle),
+                  );
+                }
+              }
+            }
+            cx = x;
+            cy = y;
+          }
         case 'Z':
           break;
       }
