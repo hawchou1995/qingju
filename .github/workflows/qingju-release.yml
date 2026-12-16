@@ -183,9 +183,9 @@ jobs:
           - platform: android
             os: ubuntu-24.04
           - platform: ios
-            os: macos-15
+            os: macos-26
           - platform: macos
-            os: macos-15
+            os: macos-26
           - platform: windows
             os: windows-2022
     runs-on: ${{ matrix.os }}
@@ -286,7 +286,8 @@ jobs:
       - name: Windows NASM
         if: matrix.platform == 'windows'
         uses: ilammy/setup-nasm@v1
-      # 镜像默认 Xcode 为 16.4（MacOSX15.5 / iOS 18.5 SDK），缺少插件所需的新 API：
+      # Apple jobs 使用标准 macos-26（arm64）镜像：旧的 macos-15 镜像默认 Xcode 16.4
+      # （MacOSX15.5 / iOS 18.5 SDK）缺少插件所需的新 API：
       # - video_player_avfoundation 2.12.4：AVAsyncProperty.load(_:isolation:)
       # - workmanager_apple 0.9.11：BGContinuedProcessingTask（iOS 26 SDK）
       # 故显式选取镜像已安装的 Xcode 26.x；候选按新到旧固定枚举，全部缺失时明确报错。
