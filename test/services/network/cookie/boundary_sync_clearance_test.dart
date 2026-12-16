@@ -235,7 +235,7 @@ void main() {
       Cookie(
         name: '_t',
         value: 'token_win_sec',
-        domain: 'linux.do',
+        domain: 'qingju.me',
         path: '/',
         isSecure: true,
         isHttpOnly: true,
@@ -244,7 +244,7 @@ void main() {
       Cookie(
         name: '_forum_session',
         value: 'session_win_neg1',
-        domain: 'linux.do',
+        domain: 'qingju.me',
         path: '/',
         isSecure: true,
         isHttpOnly: true,
@@ -314,7 +314,7 @@ void main() {
       Cookie(
         name: '_t',
         value: 'token_v2',
-        domain: 'linux.do',
+        domain: 'qingju.me',
         path: '/',
         isSecure: true,
         isHttpOnly: true,
@@ -368,7 +368,7 @@ void main() {
       Cookie(
         name: '_t',
         value: 'token_B',
-        domain: 'linux.do',
+        domain: 'qingju.me',
         path: '/',
         isSecure: true,
         isHttpOnly: true,
@@ -455,7 +455,7 @@ void main() {
   });
 
   test('平台读取永久挂起时，取消信号立即释放 _syncLock，后续同步不被阻塞', () async {
-    final uri = Uri.parse('https://linux.do');
+    final uri = Uri.parse('https://qingju.me');
     final enhanced = jar.cookieJar as EnhancedPersistCookieJar;
     await enhanced.saveFromResponseTrusted(uri, [
       io.Cookie('_t', 'token_initial')
@@ -474,7 +474,7 @@ void main() {
         Cookie(
           name: '_t',
           value: 'token_fresh',
-          domain: 'linux.do',
+          domain: 'qingju.me',
           path: '/',
           isSecure: true,
           isHttpOnly: true,
@@ -562,7 +562,7 @@ void main() {
   });
 
   test('认证回写失败阻断正向同步后，后续 prime 不把 Jar 旧 _t 回灌覆盖浏览器新值，直到再次权威回写解除', () async {
-    final uri = Uri.parse('https://linux.do');
+    final uri = Uri.parse('https://qingju.me');
     final enhanced = jar.cookieJar as EnhancedPersistCookieJar;
     await enhanced.saveFromResponseTrusted(uri, [
       io.Cookie('_t', 'token_old_jar')
@@ -580,7 +580,7 @@ void main() {
       Cookie(
         name: '_t',
         value: 'token_new_browser',
-        domain: 'linux.do',
+        domain: 'qingju.me',
         path: '/',
         isSecure: true,
         isHttpOnly: true,
@@ -592,7 +592,7 @@ void main() {
     priming.blockAuthForwardSyncUntilBackSynced(AuthSession().generation);
 
     // 后续普通请求触发 prime('/latest')，浏览器里的 token_new_browser 不得被旧值覆盖。
-    await priming.prime('https://linux.do/latest');
+    await priming.prime('https://qingju.me/latest');
     final browserTokenAfterPrime = platform.cookies.values
         .where((c) => c.name == '_t')
         .map((c) => c.value)
@@ -609,7 +609,7 @@ void main() {
   });
 
   test('回读成功与解除阻断判据：空列表抛错、仅非认证 Cookie 不解锁、值已一致的认证 Cookie 可解锁', () async {
-    final uri = Uri.parse('https://linux.do');
+    final uri = Uri.parse('https://qingju.me');
     final enhanced = jar.cookieJar as EnhancedPersistCookieJar;
     await enhanced.saveFromResponseTrusted(uri, [
       io.Cookie('_t', 'token_same')
@@ -664,7 +664,7 @@ void main() {
       Cookie(
         name: '_t',
         value: 'token_same',
-        domain: 'linux.do',
+        domain: 'qingju.me',
         path: '/',
         isSecure: true,
         isHttpOnly: true,
@@ -675,7 +675,7 @@ void main() {
       Cookie(
         name: '_forum_session',
         value: 'session_same',
-        domain: 'linux.do',
+        domain: 'qingju.me',
         path: '/',
         isSecure: true,
         isHttpOnly: true,
