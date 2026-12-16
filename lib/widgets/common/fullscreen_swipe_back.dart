@@ -20,6 +20,8 @@
 //    上下左右滚动全部失效。这些区域让位后仍可用屏幕左缘官方手势返回。
 // 4. 取消返回后的回弹可再次按住接管,沿用当前进度与同一次 navigator
 //    手势计数;系统取消触摸始终回到当前页,不按过半阈值提交返回。
+// 5. 横向位移须超过纵向 2.5 倍且达到触摸水平门槛,竖滑先成立则退出;新返回限定
+//    起手方向,回弹接管仍允许双向拖动,并遵循设备的触摸阈值。
 //
 // Copyright 2014 The Flutter Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style license that can be
@@ -28,6 +30,8 @@
 import 'package:flutter/gestures.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/widgets.dart';
+import 'package:common_ui/common_ui.dart'
+    show DirectionalHorizontalDragGestureRecognizer, PredictiveBackCoordinator;
 
 const double _kMinFlingVelocity = 1.0; // Screen widths per second.
 
@@ -43,10 +47,17 @@ const Duration _kDroppedSwipePageAnimationDuration = Duration(
 /// 命中路径更深的滚动组件先越过 touch slop 即获胜,返回手势自动让位,
 /// 这些区域内仍可用屏幕左缘的官方边缘手势返回。
 class FullscreenSwipeBackTransitionsBuilder extends PageTransitionsBuilder {
-  const FullscreenSwipeBackTransitionsBuilder(this.inner);
+  const FullscreenSwipeBackTransitionsBuilder(
+    this.inner, {
+    this.edgeOnly = false,
+  });
 
   /// 提供转场视觉(及边缘手势)的原 builder。
   final PageTransitionsBuilder inner;
+
+  /// 仅在屏幕起始边缘（24dp）响应返回手势（用于 iOS 非默认转场在关闭全屏侧滑时
+  /// 保留原生左缘跟手返回）。
+  final bool edgeOnly;
 
   @override
   DelegatedTransitionBuilder? get delegatedTransition =>
@@ -57,6 +68,16 @@ class FullscreenSwipeBackTransitionsBuilder extends PageTransitionsBuilder {
 
   @override
   Duration get reverseTransitionDuration => inner.reverseTransitionDuration;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is FullscreenSwipeBackTransitionsBuilder &&
+          other.inner == inner &&
+          other.edgeOnly == edgeOnly;
+
+  @override
+  int get hashCode => Object.hash(inner, edgeOnly);
 
   @override
   Widget buildTransitions<T>(
@@ -81,7 +102,11 @@ class FullscreenSwipeBackTransitionsBuilder extends PageTransitionsBuilder {
       context,
       animation,
       secondaryAnimation,
-      _FullscreenBackGestureDetector<T>(route: route, child: child),
+      _FullscreenBackGestureDetector<T>(
+        route: route,
+        edgeOnly: edgeOnly,
+        child: child,
+      ),
     );
   }
 }
@@ -96,6 +121,7 @@ _FullscreenBackGestureController<T> _startPopGesture<T>(
   assert(route.popGestureEnabled);
 
   return _FullscreenBackGestureController<T>(
+    route: route,
     navigator: route.navigator!,
     getIsCurrent: () => route.isCurrent,
     getIsActive: () => route.isActive,
@@ -121,11 +147,14 @@ class _FullscreenBackGestureDetector<T> extends StatefulWidget {
     super.key,
     required this.route,
     required this.child,
+    this.edgeOnly = false,
   });
 
   final Widget child;
 
   final PageRoute<T> route;
+
+  final bool edgeOnly;
 
   @override
   _FullscreenBackGestureDetectorState<T> createState() =>
@@ -138,17 +167,22 @@ class _FullscreenBackGestureDetectorState<T>
   int? _pointer;
   bool _pointerCanceled = false;
 
-  late HorizontalDragGestureRecognizer _recognizer;
+  late DirectionalHorizontalDragGestureRecognizer _recognizer;
 
   @override
   void initState() {
     super.initState();
-    _recognizer = HorizontalDragGestureRecognizer(debugOwner: this)
-      ..onlyAcceptDragOnThreshold = true
+    _recognizer = DirectionalHorizontalDragGestureRecognizer(debugOwner: this)
       ..onStart = _handleDragStart
       ..onUpdate = _handleDragUpdate
       ..onEnd = _handleDragEnd
       ..onCancel = _handleDragCancel;
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _recognizer.gestureSettings = MediaQuery.maybeGestureSettingsOf(context);
   }
 
   @override
@@ -165,7 +199,13 @@ class _FullscreenBackGestureDetectorState<T>
     if (_backGestureController != null) return;
     // PopScope or navigation can change after pointer down but before the drag
     // wins. Only start a fresh gesture while the route still allows it.
-    if (!widget.route.popGestureEnabled || !widget.route.isCurrent) return;
+    if (!widget.route.popGestureEnabled ||
+        !widget.route.isCurrent ||
+        PredictiveBackCoordinator.instance.isPredictiveBackActiveFor(
+          widget.route.navigator,
+        )) {
+      return;
+    }
     _backGestureController = _startPopGesture<T>(widget.route, () {
       _backGestureController = null;
     });
@@ -221,13 +261,47 @@ class _FullscreenBackGestureDetectorState<T>
         return;
       }
       gesture.resume();
-    } else if (!widget.route.popGestureEnabled ||
-        !widget.route.isCurrent ||
-        widget.route.popGestureInProgress) {
-      return;
+    } else {
+      final direction = Directionality.of(context);
+      final screenWidth = MediaQuery.sizeOf(context).width;
+      if (widget.edgeOnly) {
+        const edgeWidth = 24.0;
+        final inStartEdge = switch (direction) {
+          TextDirection.ltr => event.position.dx <= edgeWidth,
+          TextDirection.rtl => event.position.dx >= screenWidth - edgeWidth,
+        };
+        if (!inStartEdge) return;
+      }
+      // Android 全面屏手势模式下避让系统边缘返回区，避免左缘右滑与系统预测返回抢跑冲突。
+      if (PredictiveBackCoordinator.isSupportedPlatform) {
+        final gestureInsets = MediaQuery.systemGestureInsetsOf(context);
+        final inSystemBackEdge = switch (direction) {
+          TextDirection.ltr =>
+            gestureInsets.left > 0 && event.position.dx < gestureInsets.left,
+          TextDirection.rtl =>
+            gestureInsets.right > 0 &&
+                event.position.dx > screenWidth - gestureInsets.right,
+        };
+        if (inSystemBackEdge) return;
+      }
+      if (!widget.route.popGestureEnabled ||
+          !widget.route.isCurrent ||
+          widget.route.popGestureInProgress ||
+          PredictiveBackCoordinator.instance.isPredictiveBackActiveFor(
+            widget.route.navigator,
+          )) {
+        return;
+      }
     }
     _pointer = event.pointer;
     _pointerCanceled = false;
+    // 新返回只接受朝关闭方向的起手；接管回弹时允许双向继续拖动。
+    _recognizer.startDirection = gesture != null
+        ? null
+        : switch (Directionality.of(context)) {
+            TextDirection.ltr => AxisDirection.right,
+            TextDirection.rtl => AxisDirection.left,
+          };
     _recognizer.addPointer(event);
   }
 
@@ -296,15 +370,18 @@ class _FullscreenBackGestureDetectorState<T>
 class _FullscreenBackGestureController<T> {
   /// Creates a controller for an iOS-style back gesture.
   _FullscreenBackGestureController({
+    required this.route,
     required this.navigator,
     required this.controller,
     required this.getIsActive,
     required this.getIsCurrent,
     required this.onFinished,
   }) {
+    PredictiveBackCoordinator.instance.beginLocalSwipe(route);
     navigator.didStartUserGesture();
   }
 
+  final PageRoute<T> route;
   final AnimationController controller;
   final NavigatorState navigator;
   final ValueGetter<bool> getIsActive;
@@ -334,6 +411,7 @@ class _FullscreenBackGestureController<T> {
   void _finish({bool defer = false}) {
     if (_finished) return;
     _finished = true;
+    PredictiveBackCoordinator.instance.endLocalSwipe(route);
     controller.removeStatusListener(_handleAnimationStatus);
     onFinished();
     void release() {
@@ -383,6 +461,17 @@ class _FullscreenBackGestureController<T> {
       animateForward = velocity <= 0;
     } else {
       animateForward = controller.value > 0.5;
+    }
+
+    // Android 临界区抢跑仅移动极小距离就被系统 PointerCancel 接管时，立即归位释放锁，
+    // 防止 350ms 回弹动画阻塞紧随而至的系统预测返回 startBackGesture。
+    if (canceled &&
+        isCurrent &&
+        PredictiveBackCoordinator.isSupportedPlatform &&
+        controller.value >= 0.96) {
+      controller.value = 1.0;
+      _finish();
+      return;
     }
 
     isSettling = true;

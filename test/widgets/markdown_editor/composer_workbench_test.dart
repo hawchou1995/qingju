@@ -9,6 +9,8 @@ import 'package:material_ui/material_ui.dart';
 import 'package:dio/dio.dart';
 import 'package:fluxdo/services/discourse/discourse_service.dart';
 import 'package:fluxdo/widgets/common/tag_selection_sheet.dart';
+import 'package:flutter/foundation.dart'
+    show debugDefaultTargetPlatformOverride;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -16,6 +18,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:fluxdo/l10n/s.dart';
 import 'package:fluxdo/models/category.dart';
 import 'package:fluxdo/models/emoji.dart';
+import 'package:fluxdo/models/mention_user.dart';
+import 'package:fluxdo/widgets/mention/mention_candidate_list.dart';
 import 'package:fluxdo/models/user.dart';
 import 'package:fluxdo/providers/core_providers.dart';
 import 'package:fluxdo/providers/emoji_provider.dart';
@@ -48,7 +52,7 @@ import 'package:fluxdo/widgets/markdown_editor/rich_composer/composer_import_pip
 import 'package:fluxdo_render/src/editor/widget/editor_caret.dart';
 import 'package:fluxdo_render/src/editor/widget/editor_table_grid.dart';
 import 'package:fluxdo_render/fluxdo_render.dart'
-    show ImageRun, ImageGridNode, LinkRun, TextRun;
+    show ImageRun, ImageGridNode, LinkRun, TextRun, MentionRun;
 
 Future<void> _pump(
   WidgetTester tester,
@@ -61,6 +65,8 @@ Future<void> _pump(
   bool disableAnimations = false,
   bool overlayAppBar = false,
   double? cachedKeyboardHeight,
+  double? cachedPortraitKeyboardHeight,
+  bool followViewSize = false,
 }) async {
   PlatformUtils.debugDesktopOverride = desktop;
   tester.view.physicalSize = Size(width, height);
@@ -87,7 +93,9 @@ Future<void> _pump(
     ),
   );
   SharedPreferences.setMockInitialValues({
-    ChatBottomContainerPrefKey.keyboardHeight: ?cachedKeyboardHeight,
+    ChatBottomContainerPrefKey.keyboardHeightLandscape: ?cachedKeyboardHeight,
+    ChatBottomContainerPrefKey.keyboardHeightPortrait:
+        ?cachedPortraitKeyboardHeight,
   });
   final prefs = await SharedPreferences.getInstance();
   await tester.runAsync(() async {
@@ -124,7 +132,7 @@ Future<void> _pump(
           home: Builder(
             builder: (context) => MediaQuery(
               data: MediaQuery.of(context).copyWith(
-                size: Size(width, height),
+                size: followViewSize ? null : Size(width, height),
                 textScaler: TextScaler.linear(scale),
                 disableAnimations: disableAnimations,
               ),
@@ -213,6 +221,106 @@ class _NoCurrentUser extends CurrentUserNotifier {
 void main() {
   setUp(() => PlatformUtils.debugDesktopOverride = false);
   tearDown(() => PlatformUtils.debugDesktopOverride = null);
+
+  for (final (scale, keyboardHeight) in [
+    (1.0, 0.0),
+    (2.0, 0.0),
+    (1.0, 620.0),
+  ]) {
+    testWidgets(
+      '富文本提及上下选择滚动到完整可见，确认后立即收起 scale=$scale keyboard=$keyboardHeight',
+      (tester) async {
+        final controller = TextEditingController();
+        final focus = FocusNode();
+        await _pump(
+          tester,
+          RichComposerEditor(
+            controller: controller,
+            focusNode: focus,
+            mentionDataSource: (_) async => MentionSearchResult(
+              users: [
+                for (var i = 0; i < 12; i++)
+                  MentionUser(
+                    username: 'user_$i',
+                    name: i.isEven ? '社区用户 $i' : null,
+                  ),
+              ],
+              groups: [],
+            ),
+          ),
+          desktop: true,
+          scale: scale,
+        );
+        await tester.pump(const Duration(milliseconds: 800));
+        tester.view.viewInsets = FakeViewPadding(bottom: keyboardHeight);
+        await tester.pump();
+        final editor = tester
+            .widget<FluxdoEditor>(find.byType(FluxdoEditor))
+            .state;
+        focus.requestFocus();
+        editor.insertText('@');
+        await tester.pump(const Duration(milliseconds: 300));
+        await tester.pumpAndSettle();
+        final list = find.byType(MentionCandidateList);
+        expect(tester.getRect(list).top, greaterThanOrEqualTo(8));
+        expect(
+          tester.getRect(list).bottom,
+          lessThanOrEqualTo(760 - keyboardHeight),
+        );
+        final position = tester
+            .state<ScrollableState>(
+              find.descendant(of: list, matching: find.byType(Scrollable)),
+            )
+            .position;
+        void expectVisible(int index) {
+          final row = find
+              .ancestor(
+                of: find.text('@user_$index'),
+                matching: find.byType(InkWell),
+              )
+              .first;
+          final rect = tester.getRect(row);
+          final viewport = tester.getRect(list);
+          expect(rect.top, greaterThanOrEqualTo(viewport.top - 0.1));
+          expect(rect.bottom, lessThanOrEqualTo(viewport.bottom + 0.1));
+        }
+
+        for (var i = 1; i < 12; i++) {
+          await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+          await tester.pumpAndSettle();
+          expectVisible(i);
+        }
+        expect(position.pixels, greaterThan(0));
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+        await tester.pumpAndSettle();
+        expectVisible(0);
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+        await tester.pumpAndSettle();
+        expectVisible(11);
+        for (var i = 10; i >= 0; i--) {
+          await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+          await tester.pumpAndSettle();
+          expectVisible(i);
+        }
+        await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+        await tester.pump();
+        expect(list, findsNothing);
+        final atom = editor.blocks
+            .whereType<TextBlock>()
+            .single
+            .content
+            .atoms
+            .values
+            .whereType<MentionRun>()
+            .single;
+        expect(atom.username, 'user_0');
+        expect(tester.takeException(), isNull);
+        await tester.pumpWidget(const SizedBox.shrink());
+        focus.dispose();
+        controller.dispose();
+      },
+    );
+  }
 
   testWidgets('富文本导入中允许沿用原文关闭，提交仍等待导入完成', (tester) async {
     final controller = TextEditingController(text: '尚在导入的原始正文');
@@ -1560,13 +1668,13 @@ void main() {
       final cursor = find.byType(CursorSwipeControl);
       final originalState = tester.state(cursor);
       final expandedWidth = tester.getSize(info).width;
-      final workbench = find.byType(ComposerWorkbench);
-      final toolbarHeight = tester.getSize(workbench).height;
+      final surface = find.byKey(const ValueKey('composer-island-surface'));
+      final toolbarHeight = tester.getSize(surface).height;
 
       tester.view.viewInsets = const FakeViewPadding(bottom: 32);
       await tester.pump(const Duration(milliseconds: 16));
       expect(tester.getSize(info).width, expandedWidth);
-      expect(tester.getSize(workbench).height, toolbarHeight);
+      expect(tester.getSize(surface).height, toolbarHeight);
       expect(cursor.hitTestable(), findsOneWidget);
       expect(tester.state(cursor), same(originalState));
 
@@ -1580,7 +1688,7 @@ void main() {
       tester.view.viewInsets = const FakeViewPadding(bottom: 0);
       await tester.pump(const Duration(milliseconds: 16));
       expect(tester.getSize(info).width, expandedWidth);
-      expect(tester.getSize(workbench).height, toolbarHeight);
+      expect(tester.getSize(surface).height, toolbarHeight);
       expect(cursor.hitTestable(), findsOneWidget);
       expect(focus.hasFocus, isTrue);
       await tester.pumpWidget(const SizedBox.shrink());
@@ -1931,12 +2039,14 @@ void main() {
         final viewport = tester.getRect(find.byType(CustomScrollView).first);
         expect(viewport.bottom, canvas.bottom);
         expect(viewport.bottom, greaterThan(island.top + 48));
-        expect(island.left, greaterThan(canvas.left));
-        expect(island.right, lessThan(canvas.right));
-        expect(island.bottom, lessThan(canvas.bottom));
+        // 键盘弹起时底栏平贴键盘顶边并铺满全宽，消除底缝漏字。
+        expect(island.left, canvas.left);
+        expect(island.right, canvas.right);
+        expect(island.bottom, canvas.bottom);
         expect(find.byType(GlassSurface), findsOneWidget);
         final bold = find.byTooltip(S.current.toolPanel_bold);
-        expect(tester.getSize(bold).width, greaterThanOrEqualTo(48));
+        expect(tester.getSize(bold).width, greaterThanOrEqualTo(38));
+        expect(tester.getSize(bold).height, greaterThanOrEqualTo(36));
 
         await tester.pumpWidget(const SizedBox.shrink());
         await tester.pump(const Duration(seconds: 1));
@@ -2066,7 +2176,11 @@ void main() {
         expect(tester.takeException(), isNull);
 
         // 返回浮动/外接键盘时不能继续占住兜底面板的 280 高度。
-        await tester.tap(emojiToggle);
+        final keyboardToggle = find.descendant(
+          of: formats,
+          matching: find.byTooltip(S.current.topicDetail_quickReplyKeyboard),
+        );
+        await tester.tap(keyboardToggle);
         await tester.pump();
         ChatBottomContainerListenerManager().flutterApi.keyboardHeight(48);
         await tester.pump();
@@ -2076,7 +2190,7 @@ void main() {
           tester.getSize(
             find.byKey(const ValueKey('composer-keyboard-space')),
           ).height,
-          24,
+          0,
         );
         await tester.tap(find.byTooltip(S.current.composer_expandToolbar));
         await tester.pump();
@@ -2130,7 +2244,10 @@ void main() {
       final space = find.byKey(const ValueKey('composer-keyboard-space'));
       final surface = find.byKey(const ValueKey('composer-island-surface'));
       final initial = tester.getRect(surface);
-      expect(tester.getSize(space).height, 20);
+      final canvas = find.byKey(const ValueKey('composer-writing-canvas'));
+      expect(tester.getRect(canvas).bottom, 760);
+      expect(initial.bottom, 760 - 20 - kComposerIslandBottomGap);
+      expect(tester.getSize(space).height, 0);
 
       // Android 的终态通知可以早于原生动画第一帧，不能拿它直接占位。
       ChatBottomContainerListenerManager().flutterApi.keyboardHeight(300);
@@ -2140,9 +2257,10 @@ void main() {
         tester.view.viewInsets = FakeViewPadding(bottom: height);
         await tester.pump(const Duration(milliseconds: 16));
         expect(tester.getSize(space).height, height);
+        final expectedGap = height > 20.0 ? 0.0 : kComposerIslandBottomGap;
         expect(
           tester.getRect(surface).bottom,
-          closeTo(760 - height - kComposerIslandBottomGap, .1),
+          closeTo(760 - height - expectedGap, .1),
         );
         expect(tester.getSize(surface).height, initial.height);
       }
@@ -2157,10 +2275,11 @@ void main() {
         tester.view.viewInsets = FakeViewPadding(bottom: height);
         await tester.pump(const Duration(milliseconds: 16));
         final reserved = height < 20 ? 20.0 : height;
-        expect(tester.getSize(space).height, reserved);
+        expect(tester.getSize(space).height, height);
+        final expectedGap = height > 20.0 ? 0.0 : kComposerIslandBottomGap;
         expect(
           tester.getRect(surface).bottom,
-          closeTo(760 - reserved - kComposerIslandBottomGap, .1),
+          closeTo(760 - reserved - expectedGap, .1),
         );
         expect(tester.getSize(surface).height, initial.height);
       }
@@ -2209,6 +2328,10 @@ void main() {
         of: formats,
         matching: find.byTooltip(S.current.emoji_tab),
       );
+      final keyboardToggle = find.descendant(
+        of: formats,
+        matching: find.byTooltip(S.current.topicDetail_quickReplyKeyboard),
+      );
       expect(formats, findsOneWidget, reason: '没有软键盘也能使用格式工具');
       await keyboardHeight(260);
       final toolbarBottom = tester.getRect(formats).bottom;
@@ -2222,7 +2345,7 @@ void main() {
       expect(find.byIcon(Symbols.keyboard_rounded), findsOneWidget);
       expect(tester.getRect(formats).bottom, closeTo(toolbarBottom, .1));
 
-      await tester.tap(emojiToggle);
+      await tester.tap(keyboardToggle);
       await tester.pump();
       expect(formats, findsOneWidget, reason: '原生键盘高度回报前不能闪退');
       await tester.pump(const Duration(milliseconds: 160));
@@ -2245,7 +2368,7 @@ void main() {
       await tester.tap(emojiToggle);
       await tester.pump();
       await keyboardHeight(0);
-      await tester.tap(emojiToggle);
+      await tester.tap(keyboardToggle);
       await tester.pump();
       final keyboardSpace = find.byKey(
         const ValueKey('composer-keyboard-space'),
@@ -2312,10 +2435,11 @@ void main() {
       );
       await tester.pump(const Duration(milliseconds: 300));
       final island = find.byKey(const ValueKey('composer-workbench'));
+      final surface = find.byKey(const ValueKey('composer-island-surface'));
       final grid = find.byKey(const ValueKey('composer-tools-panel'));
       final handle = find.byKey(const ValueKey('composer-tools-handle'));
       final formats = find.byKey(const ValueKey('composer-format-row'));
-      final closedHeight = tester.getSize(island).height;
+      final closedHeight = tester.getSize(surface).height;
       expect(handle, findsOneWidget);
       expect(formats, findsOneWidget);
       focus.requestFocus();
@@ -2324,11 +2448,11 @@ void main() {
       ChatBottomContainerListenerManager().flutterApi.keyboardHeight(260);
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 60));
-      expect(tester.getSize(island).height, closedHeight);
+      expect(tester.getSize(surface).height, closedHeight);
       tester.view.viewInsets = const FakeViewPadding(bottom: 260);
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 140));
-      expect(tester.getSize(island).height, closedHeight);
+      expect(tester.getSize(surface).height, closedHeight);
       await tester.tap(find.byTooltip(S.current.composer_expandToolbar));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 450));
@@ -2354,7 +2478,7 @@ void main() {
       expect(grid, findsNothing);
       expect(formats, findsOneWidget);
       expect(handle, findsOneWidget);
-      expect(tester.getSize(island).height, closedHeight);
+      expect(tester.getSize(surface).height, closedHeight);
 
       tester.testTextInput.log.clear();
       await tester.tap(find.byTooltip(S.current.composer_expandToolbar));
@@ -2366,7 +2490,7 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 300));
       expect(grid, findsNothing);
-      expect(tester.getSize(island).height, closedHeight);
+      expect(tester.getSize(surface).height, closedHeight);
       expect(
         tester.testTextInput.log.where(
           (call) => call.method == 'TextInput.show',
@@ -3304,4 +3428,671 @@ void main() {
     controller.dispose();
     focus.dispose();
   });
+
+  for (final rich in [false, true]) {
+    testWidgets('表情与键盘互切全程保持贴底等高零抖动，快切与键盘变矮均不摔底不锁死 rich=$rich', (
+      tester,
+    ) async {
+      tester.view.viewPadding = const FakeViewPadding(bottom: 24);
+      addTearDown(tester.view.resetViewPadding);
+      final controller = TextEditingController();
+      final focus = FocusNode();
+      await _pump(
+        tester,
+        rich
+            ? RichComposerEditor(
+                controller: controller,
+                focusNode: focus,
+                emojiPanelHeight: 350,
+              )
+            : MarkdownEditor(
+                controller: controller,
+                focusNode: focus,
+                emojiPanelHeight: 350,
+              ),
+        width: 400,
+        height: 840,
+        // 刻意写入与当前真实键盘不一致的过时缓存高度，验证以当前真实 viewInsets 为准。
+        cachedKeyboardHeight: 260,
+      );
+      await tester.pump(const Duration(milliseconds: 300));
+      focus.requestFocus();
+      tester.view.viewInsets = const FakeViewPadding(bottom: 305);
+      await tester.pump();
+      await tester.pump();
+
+      final islandFinder = find.byKey(const ValueKey('composer-island-surface'));
+      final spaceFinder = find.byKey(const ValueKey('composer-keyboard-space'));
+      final baselineIsland = tester.getRect(islandFinder);
+      expect(baselineIsland.left, 0);
+      expect(baselineIsland.right, 400);
+      expect(baselineIsland.bottom, closeTo(840 - 305, 0.5));
+
+      final formats = find.byKey(const ValueKey('composer-format-row'));
+      final emojiToggle = find.descendant(
+        of: formats,
+        matching: find.byTooltip(S.current.emoji_tab),
+      );
+      final keyboardToggle = find.descendant(
+        of: formats,
+        matching: find.byIcon(Symbols.keyboard_rounded),
+      );
+
+      // 1. 键盘(305) → 表情：面板严格取当前真实 305dp，收键盘逐帧不跳高不缩窄。
+      await tester.tap(emojiToggle);
+      await tester.pump();
+      await tester.pump();
+      expect(find.byType(EmojiStickerPanel), findsOneWidget);
+      for (final h in [220.0, 100.0, 0.0]) {
+        tester.view.viewInsets = FakeViewPadding(bottom: h);
+        await tester.pump(const Duration(milliseconds: 16));
+        expect(tester.getRect(islandFinder), baselineIsland);
+        expect(tester.getSize(spaceFinder).height, closeTo(305, 0.5));
+      }
+
+      // 2. 表情 → 键盘：键盘未弹出前(viewInsets=0)及升起途中，工具岛持续保持全宽贴底，
+      // 绝不跳回圆角悬浮胶囊或上跳 10dp。
+      await tester.tap(keyboardToggle);
+      await tester.pump();
+      expect(tester.getRect(islandFinder), baselineIsland);
+      expect(tester.getSize(spaceFinder).height, closeTo(305, 0.5));
+      for (final h in [0.0, 80.0, 200.0, 305.0]) {
+        tester.view.viewInsets = FakeViewPadding(bottom: h);
+        await tester.pump(const Duration(milliseconds: 16));
+        expect(tester.getRect(islandFinder), baselineIsland);
+        expect(tester.getSize(spaceFinder).height, closeTo(305, 0.5));
+      }
+
+      // 3. 快速连切（键盘下降途中 viewInsets=150 立刻切回键盘）：仍锁住 305dp 不摔底。
+      await tester.tap(emojiToggle);
+      await tester.pump();
+      await tester.pump();
+      tester.view.viewInsets = const FakeViewPadding(bottom: 150);
+      await tester.pump(const Duration(milliseconds: 16));
+      await tester.tap(keyboardToggle);
+      await tester.pump();
+      expect(tester.getRect(islandFinder), baselineIsland);
+      expect(tester.getSize(spaceFinder).height, closeTo(305, 0.5));
+
+      // 4. 若后续实际软键盘变矮（只弹到 260），900ms 超时兜底应平滑释放不锁死在 305。
+      tester.view.viewInsets = const FakeViewPadding(bottom: 260);
+      await tester.pump(const Duration(milliseconds: 16));
+      await tester.pump(const Duration(milliseconds: 950));
+      expect(tester.getSize(spaceFinder).height, closeTo(260, 0.5));
+      expect(tester.getRect(islandFinder).bottom, closeTo(840 - 260, 0.5));
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+      controller.dispose();
+      focus.dispose();
+    });
+
+    testWidgets(
+      '工具抽屉/表情/键盘穿插快切不叠加：收起途中切表情再 reopen 及锁高期展工具均不双倍占高 rich=$rich',
+      (tester) async {
+        tester.view.viewPadding = const FakeViewPadding(bottom: 24);
+        addTearDown(tester.view.resetViewPadding);
+        final controller = TextEditingController();
+        final focus = FocusNode();
+        await _pump(
+          tester,
+          rich
+              ? RichComposerEditor(
+                  controller: controller,
+                  focusNode: focus,
+                  emojiPanelHeight: 350,
+                )
+              : MarkdownEditor(
+                  controller: controller,
+                  focusNode: focus,
+                  emojiPanelHeight: 350,
+                ),
+          width: 400,
+          height: 840,
+        );
+        await tester.pump(const Duration(milliseconds: 300));
+        focus.requestFocus();
+        tester.view.viewInsets = const FakeViewPadding(bottom: 305);
+        await tester.pump();
+        await tester.pump();
+
+        final appBarBottom = tester.getRect(find.byType(AppBar)).bottom;
+        final islandFinder = find.byKey(const ValueKey('composer-island-surface'));
+        final spaceFinder = find.byKey(const ValueKey('composer-keyboard-space'));
+        final handleFinder = find.byKey(const ValueKey('composer-tools-handle'));
+        final formats = find.byKey(const ValueKey('composer-format-row'));
+        final expandToggle = find.descendant(
+          of: formats,
+          matching: find.byTooltip(S.current.composer_expandToolbar),
+        );
+        final emojiToggle = find.descendant(
+          of: formats,
+          matching: find.byTooltip(S.current.emoji_tab),
+        );
+        final keyboardToggle = find.descendant(
+          of: formats,
+          matching: find.byIcon(Symbols.keyboard_rounded),
+        );
+
+        // 1. 键盘 → 展开工具抽屉（键盘退下）
+        await tester.tap(expandToggle);
+        await tester.pump();
+        tester.view.viewInsets = const FakeViewPadding();
+        await tester.pumpAndSettle();
+        expect(find.byKey(const ValueKey('composer-tools-panel')), findsOneWidget);
+        expect(tester.getSize(spaceFinder).height, 0);
+
+        // 2a. 工具抽屉 → 点表情 → 60ms 收起途中点格式栏展开按钮 reopen：
+        //     必须关闭刚刚打开的表情面板，绝不能同时显示表情面板与工具抽屉！
+        await tester.tap(emojiToggle);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 60));
+        await tester.tap(expandToggle);
+        await tester.pumpAndSettle();
+        expect(find.byType(EmojiStickerPanel), findsNothing);
+        expect(find.byKey(const ValueKey('composer-tools-panel')), findsOneWidget);
+        expect(tester.getSize(spaceFinder).height, 0);
+        expect(tester.getRect(islandFinder).top, greaterThan(appBarBottom + 40));
+
+        // 2b. 工具抽屉 → 点表情 → 60ms 收起途中点顶部横杠反向展开：
+        //     同样必须关闭表情面板并清空底部占位！
+        await tester.tap(emojiToggle);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 60));
+        await tester.tap(handleFinder);
+        await tester.pumpAndSettle();
+        expect(find.byType(EmojiStickerPanel), findsNothing);
+        expect(find.byKey(const ValueKey('composer-tools-panel')), findsOneWidget);
+        expect(tester.getSize(spaceFinder).height, 0);
+        expect(tester.getRect(islandFinder).top, greaterThan(appBarBottom + 40));
+
+        // 2c. 工具抽屉 → 点表情 → 60ms 收起途中按住顶部横杠反向上拖超过阈值松手：
+        //     同样必须关闭表情面板并清空底部占位！
+        await tester.tap(emojiToggle);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 60));
+        final reopenDrag = await tester.startGesture(
+          tester.getCenter(handleFinder),
+        );
+        await reopenDrag.moveBy(const Offset(0, -24));
+        await tester.pump();
+        await reopenDrag.moveBy(const Offset(0, -30));
+        await tester.pump();
+        await reopenDrag.moveBy(const Offset(0, -40));
+        await tester.pump();
+        await reopenDrag.up();
+        await tester.pumpAndSettle();
+        expect(find.byType(EmojiStickerPanel), findsNothing);
+        expect(find.byKey(const ValueKey('composer-tools-panel')), findsOneWidget);
+        expect(tester.getSize(spaceFinder).height, 0);
+        expect(tester.getRect(islandFinder).top, greaterThan(appBarBottom + 40));
+
+        // 3. 表情(锁高 305) → 点键盘进入返键盘期 → 键盘半程升到 220dp 时反悔再点表情：
+        //    必须复用既有 305dp 锁高，逐帧零下跳！
+        await tester.tap(emojiToggle);
+        await tester.pumpAndSettle();
+        expect(find.byType(EmojiStickerPanel), findsOneWidget);
+        expect(tester.getSize(spaceFinder).height, closeTo(305, 0.5));
+
+        await tester.tap(keyboardToggle);
+        await tester.pump();
+        await tester.pump();
+        expect(tester.getSize(spaceFinder).height, closeTo(305, 0.5));
+
+        tester.view.viewInsets = const FakeViewPadding(bottom: 220);
+        await tester.pump();
+        expect(tester.getSize(spaceFinder).height, closeTo(305, 0.5));
+        expect(tester.getRect(islandFinder).bottom, closeTo(840 - 305, 0.5));
+
+        await tester.tap(emojiToggle);
+        await tester.pump();
+        expect(
+          tester.getSize(spaceFinder).height,
+          closeTo(305, 0.5),
+          reason: '键盘半程回升时反向切回表情首帧不得下跳到 220dp',
+        );
+        expect(tester.getRect(islandFinder).bottom, closeTo(840 - 305, 0.5));
+        await tester.pump();
+        tester.view.viewInsets = const FakeViewPadding();
+        await tester.pumpAndSettle();
+        expect(find.byType(EmojiStickerPanel), findsOneWidget);
+        expect(tester.getSize(spaceFinder).height, closeTo(305, 0.5));
+        expect(tester.getRect(islandFinder).bottom, closeTo(840 - 305, 0.5));
+
+        // 4. 表情 → 点键盘进入 900ms 锁高过渡期(viewInsets 仍为 0) → 立刻点展开工具 →
+        //    280ms 展开交接中途收到先前请求的迟到键盘首帧(120dp)：
+        //    不得撤销刚点的展开，且必须发送 TextInput.hide 压制迟到键盘并清理锁高！
+        await tester.tap(keyboardToggle);
+        await tester.pump();
+        await tester.pump();
+        expect(tester.getSize(spaceFinder).height, closeTo(305, 0.5));
+
+        final hideBeforeExpand = tester.testTextInput.log
+            .where((c) => c.method == 'TextInput.hide')
+            .length;
+        await tester.tap(expandToggle);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 60));
+        expect(
+          tester.testTextInput.log
+              .where((c) => c.method == 'TextInput.hide')
+              .length,
+          greaterThan(hideBeforeExpand),
+          reason: '返键盘期直接切工具抽屉应取消在途的 TextInput.show',
+        );
+
+        final hideBeforeLateKeyboard = tester.testTextInput.log
+            .where((c) => c.method == 'TextInput.hide')
+            .length;
+        tester.view.viewInsets = const FakeViewPadding(bottom: 120);
+        await tester.pump();
+        expect(
+          tester.testTextInput.log
+              .where((c) => c.method == 'TextInput.hide')
+              .length,
+          greaterThan(hideBeforeLateKeyboard),
+          reason: '展开交接中收到迟到键盘首帧应压制键盘而非撤销展开',
+        );
+        expect(tester.getRect(islandFinder).top, greaterThan(appBarBottom + 40));
+        // 系统响应 TextInput.hide 将迟到键盘撤回 0，工具抽屉必须保持展开完成。
+        tester.view.viewInsets = const FakeViewPadding();
+        await tester.pumpAndSettle();
+        expect(find.byType(EmojiStickerPanel), findsNothing);
+        expect(find.byKey(const ValueKey('composer-tools-panel')), findsOneWidget);
+        expect(tester.getSize(spaceFinder).height, 0);
+        expect(tester.getRect(islandFinder).top, greaterThan(appBarBottom + 40));
+
+        // 5. 工具抽屉到达稳定展开态后，系统软键盘突然弹起 305dp：
+        //    首帧不顶爆 AppBar，随后自动收起工具抽屉回到纯键盘态！
+        tester.view.viewInsets = const FakeViewPadding(bottom: 305);
+        await tester.pump();
+        expect(tester.getRect(islandFinder).top, greaterThan(appBarBottom + 40));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const ValueKey('composer-tools-panel')), findsNothing);
+        expect(tester.getSize(spaceFinder).height, closeTo(305, 0.5));
+
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump();
+        controller.dispose();
+        focus.dispose();
+      },
+    );
+
+    testWidgets(
+      '键盘关闭或切换动画经过 200dp 尾帧不污染稳态高度，表情面板绝不缩矮；真换矮键盘站稳后正常收敛 rich=$rich',
+      (tester) async {
+        tester.view.viewPadding = const FakeViewPadding(bottom: 24);
+        addTearDown(tester.view.resetViewPadding);
+        final controller = TextEditingController();
+        final focus = FocusNode();
+        final richKey = GlobalKey<RichComposerEditorState>();
+        final sourceKey = GlobalKey<MarkdownEditorState>();
+        await _pump(
+          tester,
+          rich
+              ? RichComposerEditor(
+                  key: richKey,
+                  controller: controller,
+                  focusNode: focus,
+                  emojiPanelHeight: 350,
+                )
+              : MarkdownEditor(
+                  key: sourceKey,
+                  controller: controller,
+                  focusNode: focus,
+                  emojiPanelHeight: 350,
+                ),
+          width: 400,
+          height: 840,
+        );
+        await tester.pump(const Duration(milliseconds: 300));
+        focus.requestFocus();
+        // 初始键盘稳态 340dp（还原真机常见键盘高度）
+        tester.view.viewInsets = const FakeViewPadding(bottom: 340);
+        await tester.pump();
+        await tester.pump();
+
+        final spaceFinder = find.byKey(const ValueKey('composer-keyboard-space'));
+        final formats = find.byKey(const ValueKey('composer-format-row'));
+        final expandToggle = find.descendant(
+          of: formats,
+          matching: find.byTooltip(S.current.composer_expandToolbar),
+        );
+        final emojiToggle = find.descendant(
+          of: formats,
+          matching: find.byTooltip(S.current.emoji_tab),
+        );
+
+        // 1. 复现录屏：键盘(340) → 展开工具抽屉 → 键盘逐帧下落经过 205dp 归零 → 点表情面板：
+        //    表情面板必须维持 340dp，绝不能被 205dp 下落尾帧污染缩矮！
+        await tester.tap(expandToggle);
+        await tester.pump();
+        for (final h in [290.0, 240.0, 205.0, 120.0, 0.0]) {
+          tester.view.viewInsets = FakeViewPadding(bottom: h);
+          await tester.pump(const Duration(milliseconds: 16));
+        }
+        await tester.pumpAndSettle();
+        await tester.tap(emojiToggle);
+        await tester.pumpAndSettle();
+        expect(find.byType(EmojiStickerPanel), findsOneWidget);
+        expect(
+          tester.getSize(spaceFinder).height,
+          closeTo(340, 0.5),
+          reason: '工具抽屉退键盘下落尾帧(205dp)不得污染稳态高度',
+        );
+
+        // 2. 切表情时的后台收键盘下落尾帧(205dp)也不得污染：关闭表情后再直接点表情仍维持 340dp。
+        if (rich) {
+          richKey.currentState!.closeEmojiPanel();
+        } else {
+          sourceKey.currentState!.closeEmojiPanel();
+        }
+        await tester.pumpAndSettle();
+        await tester.tap(emojiToggle);
+        await tester.pumpAndSettle();
+        expect(tester.getSize(spaceFinder).height, closeTo(340, 0.5));
+
+        // 3. 键盘直接收起动画(340 → 260 → 204 → 120 → 0)后再点表情，仍维持 340dp。
+        if (rich) {
+          richKey.currentState!.closeEmojiPanel();
+        } else {
+          sourceKey.currentState!.closeEmojiPanel();
+        }
+        await tester.pumpAndSettle();
+        tester.view.viewInsets = const FakeViewPadding(bottom: 340);
+        await tester.pump();
+        for (final h in [260.0, 204.0, 120.0, 0.0]) {
+          tester.view.viewInsets = FakeViewPadding(bottom: h);
+          await tester.pump(const Duration(milliseconds: 16));
+        }
+        await tester.pump(const Duration(milliseconds: 220));
+        await tester.tap(emojiToggle);
+        await tester.pumpAndSettle();
+        expect(
+          tester.getSize(spaceFinder).height,
+          closeTo(340, 0.5),
+          reason: '普通收起键盘的下落尾帧(204dp)不得污染稳态高度',
+        );
+
+        // 4. 键盘下落半程(215dp)瞬间点表情：沿用稳态 340dp 不锁成 215dp。
+        if (rich) {
+          richKey.currentState!.closeEmojiPanel();
+        } else {
+          sourceKey.currentState!.closeEmojiPanel();
+        }
+        await tester.pumpAndSettle();
+        tester.view.viewInsets = const FakeViewPadding(bottom: 340);
+        await tester.pump();
+        tester.view.viewInsets = const FakeViewPadding(bottom: 215);
+        await tester.pump(const Duration(milliseconds: 16));
+        await tester.tap(emojiToggle);
+        await tester.pump();
+        await tester.pump();
+        expect(
+          tester.getSize(spaceFinder).height,
+          closeTo(340, 0.5),
+          reason: '键盘下落半程 215dp 点表情不得缩到 215dp',
+        );
+        tester.view.viewInsets = const FakeViewPadding();
+        await tester.pumpAndSettle();
+        expect(tester.getSize(spaceFinder).height, closeTo(340, 0.5));
+
+        // 5. 若用户真的切换成更矮的键盘(260dp)并站稳 220ms，再点表情精准跟随 260dp。
+        if (rich) {
+          richKey.currentState!.closeEmojiPanel();
+        } else {
+          sourceKey.currentState!.closeEmojiPanel();
+        }
+        await tester.pumpAndSettle();
+        tester.view.viewInsets = const FakeViewPadding(bottom: 260);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 220));
+        await tester.tap(emojiToggle);
+        await tester.pumpAndSettle();
+        expect(
+          tester.getSize(spaceFinder).height,
+          closeTo(260, 0.5),
+          reason: '稳定变矮至 260dp 的真实键盘应在稳态确认后同步收敛表情高度',
+        );
+
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump();
+        controller.dispose();
+        focus.dispose();
+      },
+    );
+
+    testWidgets(
+      '首次半程升起点表情不锁低、交互式下拉停在 205dp 超时不断档、展开表情旋转作废旧方向锁高 rich=$rich',
+      (tester) async {
+        debugDefaultTargetPlatformOverride = TargetPlatform.android;
+        addTearDown(() => debugDefaultTargetPlatformOverride = null);
+        tester.view.viewPadding = const FakeViewPadding(bottom: 24);
+        addTearDown(tester.view.resetViewPadding);
+        final controller = TextEditingController();
+        final focus = FocusNode();
+        final richKey = GlobalKey<RichComposerEditorState>();
+        final sourceKey = GlobalKey<MarkdownEditorState>();
+        await _pump(
+          tester,
+          rich
+              ? RichComposerEditor(
+                  key: richKey,
+                  controller: controller,
+                  focusNode: focus,
+                  emojiPanelHeight: 350,
+                )
+              : MarkdownEditor(
+                  key: sourceKey,
+                  controller: controller,
+                  focusNode: focus,
+                  emojiPanelHeight: 350,
+                ),
+          width: 400,
+          height: 840,
+          cachedPortraitKeyboardHeight: 340,
+          cachedKeyboardHeight: 220,
+          followViewSize: true,
+        );
+        // 等待 ChatBottomPanelContainer.setup() 从 SharedPreferences 载入竖/横屏缓存高度。
+        await tester.pump(const Duration(milliseconds: 300));
+        focus.requestFocus();
+        await tester.pump();
+
+        final spaceFinder = find.byKey(const ValueKey('composer-keyboard-space'));
+        final formats = find.byKey(const ValueKey('composer-format-row'));
+        final handleFinder = find.byKey(const ValueKey('composer-tools-handle'));
+        final emojiToggle = find.descendant(
+          of: formats,
+          matching: find.byTooltip(S.current.emoji_tab),
+        );
+
+        // 1. 首次升起半程点表情：插件竖屏缓存为 340dp，首次仅收到 215dp 半程帧时点表情，
+        //    不得把未确认的 215dp 锁成表情高度，必须沿用 340dp！
+        tester.view.viewInsets = const FakeViewPadding(bottom: 215);
+        await tester.pump();
+        await tester.tap(emojiToggle);
+        await tester.pump();
+        await tester.pump();
+        expect(find.byType(EmojiStickerPanel), findsOneWidget);
+        expect(
+          tester.getSize(spaceFinder).height,
+          closeTo(340, 0.5),
+          reason: '首次升起半程 215dp 点表情应沿用可信竖屏缓存 340dp',
+        );
+        tester.view.viewInsets = const FakeViewPadding();
+        await tester.pumpAndSettle();
+
+        // 2. 交互式下滑收键盘在 205dp 停住超过 180ms 再继续收到 0：
+        //    冻结稳态采样，绝不把 205dp 写入稳态高度，下次开表情仍维持 340dp！
+        if (rich) {
+          richKey.currentState!.closeEmojiPanel();
+        } else {
+          sourceKey.currentState!.closeEmojiPanel();
+        }
+        await tester.pumpAndSettle();
+        tester.view.viewInsets = const FakeViewPadding(bottom: 340);
+        await tester.pump();
+        await tester.pump();
+
+        const keyboardChannel = MethodChannel('com.fluxdo/interactive_keyboard');
+        var interactiveBegins = 0;
+        tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          keyboardChannel,
+          (call) async {
+            if (call.method == 'begin') {
+              interactiveBegins++;
+              return {'supported': true, 'height': 340.0};
+            }
+            if (call.method == 'end') {
+              tester.view.viewInsets = const FakeViewPadding();
+            }
+            return null;
+          },
+        );
+        final dismissDrag = await tester.startGesture(
+          tester.getCenter(handleFinder),
+        );
+        await dismissDrag.moveBy(const Offset(0, 24));
+        await tester.pump();
+        await dismissDrag.moveBy(const Offset(0, 111));
+        tester.view.viewInsets = const FakeViewPadding(bottom: 205);
+        await tester.pump();
+        expect(interactiveBegins, 1, reason: '必须实际进入交互式收键盘会话');
+        // 在 205dp 停住 260ms（超过 180ms 稳态阈值）
+        await tester.pump(const Duration(milliseconds: 260));
+        await dismissDrag.moveBy(const Offset(0, 120));
+        await tester.pump();
+        await dismissDrag.up();
+        await tester.pumpAndSettle();
+        expect(tester.view.viewInsets.bottom, 0);
+
+        await tester.tap(emojiToggle);
+        await tester.pumpAndSettle();
+        expect(find.byType(EmojiStickerPanel), findsOneWidget);
+        expect(
+          tester.getSize(spaceFinder).height,
+          closeTo(340, 0.5),
+          reason: '交互式收键盘在 205dp 停留超过 180ms 仍不得污染稳态高度',
+        );
+
+        // 3. 表情保持展开时从竖屏(400x840)旋转至横屏(840x400)：
+        //    必须作废旧竖屏 340dp 锁高，立刻切换为横屏缓存高度 220dp！
+        tester.view.physicalSize = const Size(840, 400);
+        await tester.pump();
+        await tester.pump();
+        expect(find.byType(EmojiStickerPanel), findsOneWidget);
+        expect(
+          tester.getSize(spaceFinder).height,
+          closeTo(220, 0.5),
+          reason: '展开表情时旋转屏幕必须作废旧竖屏 340dp 锁高并按横屏重算高度',
+        );
+
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump();
+        controller.dispose();
+        focus.dispose();
+      },
+    );
+
+    testWidgets(
+      '零缓存表情切回键盘 900ms 超时路过半程 205dp 不写入稳态，站稳 260dp 后正常收敛 rich=$rich',
+      (tester) async {
+        tester.view.viewPadding = const FakeViewPadding(bottom: 24);
+        addTearDown(tester.view.resetViewPadding);
+        final controller = TextEditingController();
+        final focus = FocusNode();
+        final richKey = GlobalKey<RichComposerEditorState>();
+        final sourceKey = GlobalKey<MarkdownEditorState>();
+        await _pump(
+          tester,
+          rich
+              ? RichComposerEditor(
+                  key: richKey,
+                  controller: controller,
+                  focusNode: focus,
+                  emojiPanelHeight: 350,
+                )
+              : MarkdownEditor(
+                  key: sourceKey,
+                  controller: controller,
+                  focusNode: focus,
+                  emojiPanelHeight: 350,
+                ),
+          width: 400,
+          height: 840,
+        );
+        await tester.pump(const Duration(milliseconds: 300));
+        focus.requestFocus();
+        await tester.pump();
+
+        final spaceFinder = find.byKey(const ValueKey('composer-keyboard-space'));
+        final formats = find.byKey(const ValueKey('composer-format-row'));
+        final emojiToggle = find.descendant(
+          of: formats,
+          matching: find.byTooltip(S.current.emoji_tab),
+        );
+        final keyboardToggle = find.descendant(
+          of: formats,
+          matching: find.byIcon(Symbols.keyboard_rounded),
+        );
+
+        // 1. 首次零缓存按默认 350dp 打开表情 → 切回键盘进入 900ms 交接锁。
+        await tester.tap(emojiToggle);
+        await tester.pumpAndSettle();
+        expect(tester.getSize(spaceFinder).height, closeTo(350, 0.5));
+
+        await tester.tap(keyboardToggle);
+        await tester.pump();
+        await tester.pump();
+        expect(tester.getSize(spaceFinder).height, closeTo(350, 0.5));
+
+        // 2. 880ms 时先把 205dp 提交到 MediaQuery；跨过 900ms 超时释放布局锁但不得当场写入稳态，
+        //    随后 180ms 内微跳到 206dp（触发普通 didChangeDependencies 采样）再归零仍维持 350dp！
+        await tester.pump(const Duration(milliseconds: 880));
+        tester.view.viewInsets = const FakeViewPadding(bottom: 205);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 30));
+        expect(tester.getSize(spaceFinder).height, closeTo(205, 0.5));
+
+        tester.view.viewInsets = const FakeViewPadding(bottom: 206);
+        await tester.pump(const Duration(milliseconds: 16));
+        tester.view.viewInsets = const FakeViewPadding();
+        await tester.pump(const Duration(milliseconds: 16));
+        await tester.pump(const Duration(milliseconds: 220));
+        await tester.tap(emojiToggle);
+        await tester.pumpAndSettle();
+        expect(
+          tester.getSize(spaceFinder).height,
+          closeTo(350, 0.5),
+          reason: '900ms 超时后 205 → 206 → 0dp 不得跳过 180ms 稳态确认写入低值',
+        );
+
+        // 3. 再次切回键盘，900ms 超时后键盘稳稳停在 260dp 超过 180ms，再归零点表情正常收敛为 260dp。
+        await tester.tap(keyboardToggle);
+        await tester.pump();
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 880));
+        tester.view.viewInsets = const FakeViewPadding(bottom: 260);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 30));
+        expect(tester.getSize(spaceFinder).height, closeTo(260, 0.5));
+        await tester.pump(const Duration(milliseconds: 220));
+        tester.view.viewInsets = const FakeViewPadding();
+        await tester.pump();
+        await tester.tap(emojiToggle);
+        await tester.pumpAndSettle();
+        expect(
+          tester.getSize(spaceFinder).height,
+          closeTo(260, 0.5),
+          reason: '超时后站稳 260dp 满 180ms 应正常收敛稳态高度',
+        );
+
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump();
+        controller.dispose();
+        focus.dispose();
+      },
+    );
+  }
 }

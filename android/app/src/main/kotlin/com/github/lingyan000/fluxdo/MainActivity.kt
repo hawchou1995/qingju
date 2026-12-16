@@ -31,7 +31,7 @@ import android.webkit.WebView
 import androidx.webkit.CookieManagerCompat
 import androidx.webkit.WebSettingsCompat
 import androidx.webkit.WebViewFeature
-import io.flutter.embedding.android.FlutterActivity
+import io.flutter.embedding.android.FlutterFragmentActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 import java.io.ByteArrayOutputStream
@@ -39,7 +39,7 @@ import java.time.Duration
 import java.time.Instant
 import java.util.concurrent.atomic.AtomicInteger
 
-class MainActivity : FlutterActivity() {
+class MainActivity : FlutterFragmentActivity() {
 
     companion object {
         private const val TAG = "AppLink"
@@ -66,6 +66,21 @@ class MainActivity : FlutterActivity() {
         // 上来、快照尚未生成时仍能正确读到用户已有的设置。
         const val RENDER_FAST_PREFS_FILE = "render_backend_fast"
         const val RENDER_FAST_PREF_KEY = "renderer_gles"
+
+        /**
+         * 读兼容模式开关，优先读只含一个 boolean 的快照文件。
+         *
+         * 快照不存在（旧版本升级上来、还没经过一次 Dart 写入）时才回退去
+         * 解析插件的大文件，保证设置不丢。
+         */
+        internal fun isGlesCompatEnabled(context: Context): Boolean {
+            val fast = context.getSharedPreferences(RENDER_FAST_PREFS_FILE, Context.MODE_PRIVATE)
+            if (fast.contains(RENDER_FAST_PREF_KEY)) {
+                return fast.getBoolean(RENDER_FAST_PREF_KEY, false)
+            }
+            return context.getSharedPreferences(RENDER_GLES_PREFS_FILE, Context.MODE_PRIVATE)
+                .getBoolean(RENDER_GLES_PREF_KEY, false)
+        }
 
         // 已登记的启动屏主题（只存一个短字符串的独立小文件，onCreate 同步读）
         private const val SPLASH_PREFS_FILE = "launch_splash"
@@ -269,6 +284,8 @@ class MainActivity : FlutterActivity() {
     private var interactiveKeyboardChannel: InteractiveKeyboardChannel? = null
     private var browserSafeAreaChannel: BrowserSafeAreaChannel? = null
     private var webViewSurfaceChannel: WebViewSurfaceChannel? = null
+    private var publicFileChannel: PublicFileChannel? = null
+    private var mediaTranscodeBinding: MediaTranscodeChannel.Binding? = null
 
     // Cookie IPC 专用后台线程。CookieManager 的 getCookie / setCookie /
     // getCookieInfo 可从任意线程调用(Chromium cookie store 在自己的 IO
@@ -300,6 +317,15 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy() {
+        publicFileChannel?.unbind(
+            activity = this,
+            engineDestroying = shouldDestroyEngineWithHost(),
+        )
+        publicFileChannel = null
+        if (shouldDestroyEngineWithHost()) {
+            mediaTranscodeBinding?.unbind(engineDestroying = true)
+            mediaTranscodeBinding = null
+        }
         cookieThread?.quitSafely()
         cookieThread = null
         cookieHandler = null
@@ -307,12 +333,26 @@ class MainActivity : FlutterActivity() {
     }
 
     // SAF「另存为」建档结果先给 PublicFileChannel 认领,不是它的再交给插件
+    @Suppress("DEPRECATION")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
-        if (PublicFileChannel.handleActivityResult(requestCode, resultCode, data)) return
+        if (publicFileChannel?.handleActivityResult(requestCode, resultCode, data) == true) return
+        if (PublicFileChannel.isOwnedSafRequestCode(requestCode)) return
         super.onActivityResult(requestCode, resultCode, data)
     }
 
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        HcppOverlayWorkaroundFlutterJNI.unbindHost(flutterEngine)
+        publicFileChannel?.unbind(
+            activity = this,
+            engine = flutterEngine,
+            engineDestroying = shouldDestroyEngineWithHost(),
+        )
+        publicFileChannel = null
+        mediaTranscodeBinding?.unbind(
+            engine = flutterEngine,
+            engineDestroying = shouldDestroyEngineWithHost(),
+        )
+        mediaTranscodeBinding = null
         splashChannel?.setMethodCallHandler(null)
         splashChannel = null
         interactiveKeyboardChannel?.dispose()
@@ -335,25 +375,10 @@ class MainActivity : FlutterActivity() {
     // 由当前 Activity 创建并持有，必须随宿主销毁，避免 embedding 将其
     // 视为可长期复用的外部引擎而泄漏原生/GPU 资源。
     override fun provideFlutterEngine(context: Context): FlutterEngine? {
-        if (!readGlesCompatEnabled()) return null
+        if (!isGlesCompatEnabled(context)) return null
         ownsProvidedFlutterEngine = true
         Log.i(RENDER_TAG, "启用 Skia/OpenGL ES 兼容模式（--enable-impeller=false）")
         return FlutterEngine(context, arrayOf("--enable-impeller=false"))
-    }
-
-    /**
-     * 读兼容模式开关，优先读只含一个 boolean 的快照文件。
-     *
-     * 快照不存在（旧版本升级上来、还没经过一次 Dart 写入）时才回退去
-     * 解析插件的大文件，保证设置不丢。
-     */
-    private fun readGlesCompatEnabled(): Boolean {
-        val fast = getSharedPreferences(RENDER_FAST_PREFS_FILE, Context.MODE_PRIVATE)
-        if (fast.contains(RENDER_FAST_PREF_KEY)) {
-            return fast.getBoolean(RENDER_FAST_PREF_KEY, false)
-        }
-        return getSharedPreferences(RENDER_GLES_PREFS_FILE, Context.MODE_PRIVATE)
-            .getBoolean(RENDER_GLES_PREF_KEY, false)
     }
 
     override fun shouldDestroyEngineWithHost(): Boolean =
@@ -363,6 +388,7 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        HcppOverlayWorkaroundFlutterJNI.bindHost(this, flutterEngine)
         browserSafeAreaChannel?.dispose()
         browserSafeAreaChannel = BrowserSafeAreaChannel(flutterEngine)
         webViewSurfaceChannel?.dispose()
@@ -386,15 +412,38 @@ class MainActivity : FlutterActivity() {
         interactiveKeyboardChannel = InteractiveKeyboardChannel(this, flutterEngine.dartExecutor.binaryMessenger)
         // 公平内存预警 → Dart 标准 memoryPressure 的转发依赖 engine 引用
         FairMemoryReceiver.attachEngine(flutterEngine)
-        // 媒体转码通道(音视频压缩到 4MB:media3 Transformer 硬编)
-        MediaTranscodeChannel.register(this, flutterEngine.dartExecutor.binaryMessenger)
+        // 媒体转码通道(音视频压缩到站点上限:media3 Transformer 硬编)
+        mediaTranscodeBinding?.unbind(engine = flutterEngine)
+        mediaTranscodeBinding = MediaTranscodeChannel.register(
+            applicationContext,
+            flutterEngine,
+        )
+        // AVIF 解码(后台任务队列,避开系统解码器让 UI 线程等 IO 线程)
+        AndroidAvifChannel.register(flutterEngine.dartExecutor.binaryMessenger)
         // 公共文件落盘通道(MediaStore 下载目录 / SAF 另存为 / 打开 content uri)
-        PublicFileChannel.register(this, flutterEngine.dartExecutor.binaryMessenger)
+        publicFileChannel?.unbind(activity = this)
+        publicFileChannel = PublicFileChannel.bind(this, flutterEngine)
+        AndroidSecretStoreChannel.register(applicationContext, flutterEngine.dartExecutor.binaryMessenger)
+        NetworkRouteChannel.register(applicationContext, flutterEngine.dartExecutor.binaryMessenger)
         // 会话通知快捷方式(系统通知左侧显示发送者头像)
         ConversationShortcutChannel.register(this, flutterEngine.dartExecutor.binaryMessenger)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL).setMethodCallHandler { call, result ->
             when (call.method) {
                 "openDefaultLinkSettings" -> result.success(openDefaultLinkSettings())
+                "openNotificationSettings" -> {
+                    try {
+                        val intent = if (android.os.Build.VERSION.SDK_INT >= 26) {
+                            Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                                .putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+                        } else {
+                            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))
+                        }
+                        startActivity(intent)
+                        result.success(true)
+                    } catch (_: Exception) {
+                        result.success(false)
+                    }
+                }
                 "openInBrowser" -> {
                     val url = call.argument<String>("url")
                     if (url != null) {
@@ -762,7 +811,9 @@ class MainActivity : FlutterActivity() {
                                     var isHttpOnly: Boolean? = null
                                     var expiresMillis: Long? = null
                                     var sameSite: String? = null
-                                    var isPartitioned: Boolean? = null
+                                    // GET_COOKIE_INFO 返回完整属性；缺少 Partitioned 即明确非分区。
+                                    // 旧 WebView 的 name/value 回退仍不提供此字段。
+                                    var isPartitioned = false
 
                                     fun parseExpires(value: String): Long? {
                                         val patterns = listOf(

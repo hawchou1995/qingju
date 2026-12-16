@@ -6,6 +6,8 @@ on:
     branches: [dev, main]
     paths:
       - scripts/ci/*distribution_manifests.py
+      - scripts/ci/publish_release.py
+      - scripts/ci/test_publish_release.py
       - .github/workflows/distribution-checks.yaml
       - .github/workflows/build.yaml
       - scripts/ci/macos/setup_signing.sh
@@ -16,6 +18,8 @@ on:
   pull_request:
     paths:
       - scripts/ci/*distribution_manifests.py
+      - scripts/ci/publish_release.py
+      - scripts/ci/test_publish_release.py
       - .github/workflows/distribution-checks.yaml
       - .github/workflows/build.yaml
       - scripts/ci/macos/setup_signing.sh
@@ -28,6 +32,13 @@ permissions:
   contents: read
 
 jobs:
+  release-publication:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test release publication
+        run: python3 -m unittest discover -s scripts/ci -p test_publish_release.py
+
   macos-packages:
     runs-on: macos-latest
     timeout-minutes: 20
@@ -45,7 +56,7 @@ jobs:
           python3 scripts/ci/macos/test_package_auth.py
       - uses: subosito/flutter-action@v2
         with:
-          flutter-version: '3.50.0'
+          flutter-version: '3.50.2'
           cache: true
       - name: Prepare isolated signing keychain
         env:
@@ -61,6 +72,8 @@ jobs:
       - name: Resolve macOS packages and build configuration
         timeout-minutes: 10
         run: |
+          dart tool/sync_ide_sdk.dart
+          dart tool/package_patch.dart
           flutter build macos --release --config-only --verbose
           test -d build/macos/SourcePackages/artifacts/sparkle/Sparkle/Sparkle.xcframework
           test -f build/macos/SourcePackages/artifacts/sparkle/Sparkle/bin/sign_update

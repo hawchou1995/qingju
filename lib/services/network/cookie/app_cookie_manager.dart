@@ -6,11 +6,13 @@ import 'package:enhanced_cookie_jar/enhanced_cookie_jar.dart';
 import 'package:flutter/foundation.dart';
 
 import '../../../config/site_identity.dart';
+import '../../../constants.dart';
 import '../../auth_session.dart';
 import '../../log/log_writer.dart';
 import '../flux_request_spec.dart';
 import 'cookie_jar_service.dart';
 import 'session_cookie_sentinel.dart';
+import 'webview_cookie_priming.dart';
 
 /// App-specific CookieManager.
 /// Avoids saving Set-Cookie into redirect target domains by default.
@@ -50,6 +52,11 @@ class AppCookieManager extends Interceptor {
     options.extra[_viaExtraKey] = _viaAdapter;
   }
 
+  /// 重放前清除上一跳残留的 WebView 路径标记，避免派发前失败误继承旧适配器状态。
+  static void clearWebViewAdapterMark(Map<String, dynamic> extra) {
+    extra.remove(_viaExtraKey);
+  }
+
   /// 判定 cookie 的 sweep 意图。
   /// 服务器下发 value=del / 空值 / 已过期时按 [SweepIntent.delete] 处理。
   static SweepIntent _intentForCookie(Cookie cookie) {
@@ -76,9 +83,51 @@ class AppCookieManager extends Interceptor {
     return result;
   }
 
+  bool get _isManagedByCookieJarService {
+    final service = CookieJarService();
+    return service.isInitialized && identical(cookieJar, service.cookieJar);
+  }
+
+  /// 将待落库的 Set-Cookie 头预先解析，仅对原本即属于主站根 host-only 作用域的
+  /// 认证 Cookie 提前收敛为 `rawSetCookie: null`：
+  /// 1. 仅主站域 + `hostOnly=true` + `path=/` + 无分区键时才走预规范化快路径，
+  ///    消除与 `enforceAuthCookiePolicy` 的 `rawSetCookie` 双写冲突；
+  ///    子域、domain 级或非根路径候选保留原作用域，交由策略评分选优，绝不提前覆盖主站根凭证；
+  /// 2. 托管 jar 场景下跳过即将被 `deleteCookie(..., throwOnError: true)` 删除的条目，
+  ///    避免先写后删。
+  List<CanonicalCookie> _prepareCanonicalCookiesFromHeaders(
+    Uri targetUri,
+    List<String> headers, {
+    required Set<String> skipManagedDeleteNames,
+  }) {
+    final baseUri = Uri.parse(AppConstants.baseUrl);
+    final result = <CanonicalCookie>[];
+    for (final header in headers) {
+      final parsed = SetCookieParser.parse(header, uri: targetUri);
+      if (skipManagedDeleteNames.contains(parsed.name)) {
+        continue;
+      }
+      if (CookieJarService.isMainHostRootAuthCookie(
+            parsed,
+            baseUri: baseUri,
+          ) &&
+          parsed.value.isNotEmpty &&
+          parsed.value != 'del' &&
+          !parsed.isExpired) {
+        result.add(
+          CookieJarService.normalizeAuthCookie(parsed, baseUri: baseUri),
+        );
+      } else {
+        result.add(parsed);
+      }
+    }
+    return result;
+  }
+
   Future<void> _deleteAuthCookieVariantsIfManaged({
     required Iterable<String> names,
     required String reason,
+    bool throwOnError = false,
   }) async {
     final authNames = names
         .where(CookieJarService.hostOnlyCookieNames.contains)
@@ -93,7 +142,7 @@ class AppCookieManager extends Interceptor {
       debugPrint(
         '[CookieManager] delete auth cookie variants: name=$name reason=$reason',
       );
-      await service.deleteCookie(name);
+      await service.deleteCookie(name, throwOnError: throwOnError);
     }
   }
 
@@ -643,15 +692,37 @@ class AppCookieManager extends Interceptor {
         !AuthSession().isValid(requestGeneration)) {
       return;
     }
+    final authIntents = _finalAuthCookieIntents(cookiesToSaveToJar);
+    final authDeleteNames = authIntents.entries
+        .where((entry) => entry.value == SweepIntent.delete)
+        .map((entry) => entry.key)
+        .toSet();
+    final authEnforceNames = authIntents.entries
+        .where((entry) => entry.value == SweepIntent.ensureUnique)
+        .map((entry) => entry.key)
+        .toSet();
+    final skipManagedDeleteNames = _isManagedByCookieJarService
+        ? authDeleteNames
+        : const <String>{};
+
     if (cookiesToSaveToJar.isNotEmpty) {
       if (enhancedJar != null) {
         // dio 响应的 Set-Cookie 是服务器直发的权威值，标记 trusted 让它升 version，
-        // 盖过 WebView 泛读可能带回的旧残留。
-        await enhancedJar.saveFromSetCookieHeaders(
+        // 盖过 WebView 泛读可能带回的旧残留；同时写入前完成认证 Cookie 规范化，
+        // 避免与随后的 enforceAuthCookiePolicy 产生 rawSetCookie 冲突而双重写盘。
+        final canonicalCookies = _prepareCanonicalCookiesFromHeaders(
           resolvedUri,
           headersToSaveToJar,
-          trusted: true,
+          skipManagedDeleteNames: skipManagedDeleteNames,
         );
+        if (canonicalCookies.isNotEmpty) {
+          await enhancedJar.saveCanonicalCookies(
+            resolvedUri,
+            canonicalCookies,
+            trusted: true,
+            canReplace: CookieJarService.canReplaceAuthCookieInPlace,
+          );
+        }
       } else {
         await cookieJar.saveFromResponse(resolvedUri, cookiesToSaveToJar);
       }
@@ -660,17 +731,13 @@ class AppCookieManager extends Interceptor {
         !AuthSession().isValid(requestGeneration)) {
       return;
     }
-    final authIntents = _finalAuthCookieIntents(cookiesToSaveToJar);
     await _deleteAuthCookieVariantsIfManaged(
-      names: authIntents.entries
-          .where((entry) => entry.value == SweepIntent.delete)
-          .map((entry) => entry.key),
+      names: authDeleteNames,
       reason: 'dio_response_delete',
+      throwOnError: true,
     );
     await _enforceAuthCookiePolicyIfManaged(
-      names: authIntents.entries
-          .where((entry) => entry.value == SweepIntent.ensureUnique)
-          .map((entry) => entry.key),
+      names: authEnforceNames,
       reason: 'dio_response',
     );
 
@@ -686,6 +753,11 @@ class AppCookieManager extends Interceptor {
       return;
     }
     if (!isPathB) {
+      if (cookiesToSaveToJar.isNotEmpty) {
+        // 原生 HTTP 写入了新 Cookie 而 WebView 回写异步排队，立即失效 priming
+        // 确保后续 WebView 请求先同步最新 Cookie 再发送。
+        WebViewCookiePriming.instance.invalidate();
+      }
       // 客户端凭证已持久化。浏览器回写合并执行，WebView 入口由 priming
       // 验证就绪，原生 HTTP 的完成不再等待 WebKit 的原生回调。
       final changes = <String, Set<String>>{};
@@ -727,6 +799,18 @@ class AppCookieManager extends Interceptor {
     final redirected = statusCode >= 300 && statusCode < 400;
     if (redirected && locations.isNotEmpty) {
       final baseUri = response.realUri;
+      final redirectAuthIntents = _finalAuthCookieIntents(filteredCookies);
+      final redirectAuthDeleteNames = redirectAuthIntents.entries
+          .where((entry) => entry.value == SweepIntent.delete)
+          .map((entry) => entry.key)
+          .toSet();
+      final redirectAuthEnforceNames = redirectAuthIntents.entries
+          .where((entry) => entry.value == SweepIntent.ensureUnique)
+          .map((entry) => entry.key)
+          .toSet();
+      final skipRedirectDeleteNames = _isManagedByCookieJarService
+          ? redirectAuthDeleteNames
+          : const <String>{};
       await Future.wait(
         locations.map((location) async {
           final redirectUri = baseUri.resolve(location);
@@ -736,18 +820,29 @@ class AppCookieManager extends Interceptor {
               '${redirectUri.toString()}',
             );
           }
-          await cookieJar.saveFromResponse(redirectUri, filteredCookies);
-          final redirectAuthIntents = _finalAuthCookieIntents(filteredCookies);
+          if (enhancedJar != null) {
+            final redirectCanonical = _prepareCanonicalCookiesFromHeaders(
+              redirectUri,
+              filteredSetCookieHeaders,
+              skipManagedDeleteNames: skipRedirectDeleteNames,
+            );
+            if (redirectCanonical.isNotEmpty) {
+              await enhancedJar.saveCanonicalCookies(
+                redirectUri,
+                redirectCanonical,
+                canReplace: CookieJarService.canReplaceAuthCookieInPlace,
+              );
+            }
+          } else {
+            await cookieJar.saveFromResponse(redirectUri, filteredCookies);
+          }
           await _deleteAuthCookieVariantsIfManaged(
-            names: redirectAuthIntents.entries
-                .where((entry) => entry.value == SweepIntent.delete)
-                .map((entry) => entry.key),
+            names: redirectAuthDeleteNames,
             reason: 'redirect_response_delete',
+            throwOnError: true,
           );
           await _enforceAuthCookiePolicyIfManaged(
-            names: redirectAuthIntents.entries
-                .where((entry) => entry.value == SweepIntent.ensureUnique)
-                .map((entry) => entry.key),
+            names: redirectAuthEnforceNames,
             reason: 'redirect_response',
           );
         }),

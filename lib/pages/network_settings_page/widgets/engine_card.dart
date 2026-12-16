@@ -1,6 +1,3 @@
-import 'dart:io';
-import 'package:common_ui/common_ui.dart';
-
 import 'package:material_ui/material_ui.dart';
 import 'package:app_icons/app_icons.dart';
 import 'package:flutter/services.dart';
@@ -8,12 +5,15 @@ import 'package:m3e_ui/m3e_ui.dart';
 
 import '../../../l10n/s.dart';
 import '../../../constants.dart';
+import '../../../services/cf_challenge_service.dart';
 import '../../../services/network/adapters/core_fallback_service.dart';
 import '../../../services/network/adapters/platform_adapter.dart';
+import '../../../services/network/cf_channel_trace_probe.dart';
 import '../../../services/network/core/net_core_service.dart';
 import '../../../services/network/core/network_health_monitor.dart';
 import '../../../services/network/doh/network_settings_service.dart';
 import '../../../services/network/proxy/proxy_settings_service.dart';
+import '../../../services/network/webview/session_compat_activator.dart';
 import '../../../services/network/webview/webview_adapter_settings_service.dart';
 import '../../../services/toast_service.dart';
 import '../../../utils/dialog_utils.dart';
@@ -22,13 +22,17 @@ import 'fingerprint_preset_dialog.dart';
 import 'doh_settings_card.dart';
 import 'http_proxy_card.dart';
 import 'network_connection_overview.dart';
+import 'webview_channel_card.dart';
 
 /// 网络状态卡片
 ///
 /// 首块是当前生效的网络栈与出站路径（指纹、DNS、代理、WebView 是否经核心），
 /// 启动失败、自动降级等异常就地给出原因与恢复入口，配置集中在图中节点。
 class EngineCard extends StatelessWidget {
-  const EngineCard({super.key});
+  const EngineCard({super.key, this.highlightNodeId});
+
+  /// 设置搜索命中拓扑内某个具体配置块（`dns` / `webview` / `core` / `outbound`）时高亮对应节点。
+  final String? highlightNodeId;
 
   @override
   Widget build(BuildContext context) {
@@ -46,27 +50,55 @@ class EngineCard extends StatelessWidget {
         webview.effectiveNotifier,
         fallback,
         NetworkHealthMonitor.instance,
+        CfChannelTraceProbe.instance.protocolMismatchNotifier,
+        CfChannelTraceProbe.instance.exitIpMismatchNotifier,
       ]),
       builder: (context, _) {
         final startFailed =
             settings.lastStartFailed && !settings.isApplying.value;
         final autoFellBack = fallback.hasFallenBack;
+        final protocolMismatch =
+            CfChannelTraceProbe.instance.protocolMismatchNotifier.value;
+        final showProtocolMismatch =
+            protocolMismatch != null &&
+            !settings.current.webViewSiteTunnelEnabled &&
+            !settings.current.allowUncalibratedHttp3 &&
+            !settings.webViewUsesCoreMitm;
+        final exitIpMismatch =
+            CfChannelTraceProbe.instance.exitIpMismatchNotifier.value;
+        final showExitIpMismatch =
+            exitIpMismatch != null &&
+            !webview.effectiveEnabled &&
+            !autoFellBack;
+        final canRecommendSiteTunnelForExitIp =
+            NetworkSettingsService.supportsWebViewSiteTunnel &&
+            !settings.current.webViewSiteTunnelEnabled &&
+            !settings.webViewUsesCoreMitm;
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             _ConnectionOverview(
               status: NetCoreService.instance.status,
               applying: settings.isApplying.value || settings.pendingStart,
+              highlightNodeId: highlightNodeId,
             ),
             if (startFailed ||
                 autoFellBack ||
-                webview.sessionFallbackEnabled) ...[
+                webview.sessionFallbackEnabled ||
+                showProtocolMismatch ||
+                showExitIpMismatch) ...[
               const SizedBox(height: 3),
               SegmentedCardGroup(
                 children: [
                   if (startFailed) const _StartFailedRow(),
                   if (autoFellBack && !startFailed) const _FallbackRow(),
                   if (webview.sessionFallbackEnabled) const _SessionCompatRow(),
+                  if (showProtocolMismatch)
+                    _ProtocolMismatchRow(report: protocolMismatch),
+                  if (showExitIpMismatch)
+                    _ExitIpMismatchRow(
+                      canRecommendSiteTunnel: canRecommendSiteTunnelForExitIp,
+                    ),
                 ],
               ),
             ],
@@ -79,10 +111,15 @@ class EngineCard extends StatelessWidget {
 
 /// 每次服务通知都传入完整快照，避免状态卡保留旧的生效信息。
 class _ConnectionOverview extends StatelessWidget {
-  const _ConnectionOverview({required this.status, required this.applying});
+  const _ConnectionOverview({
+    required this.status,
+    required this.applying,
+    this.highlightNodeId,
+  });
 
   final NetCoreStatus status;
   final bool applying;
+  final String? highlightNodeId;
 
   @override
   Widget build(BuildContext context) {
@@ -111,6 +148,34 @@ class _ConnectionOverview extends StatelessWidget {
         ? l10n.networkStatus_systemRules
         : l10n.networkStatus_direct;
 
+    final webViewViaCore =
+        status.running &&
+        (status.webViewMitm || service.webViewSiteTunnelActive);
+    final webViewRouteLabel = webview.effectiveEnabled
+        ? (webViewViaCore
+              ? l10n.networkStatus_webViewCompatViaCore
+              : l10n.networkStatus_webViewCompatSystem)
+        : status.running && status.webViewMitm
+        ? l10n.networkStatus_webViewAllViaCore
+        : status.running && service.webViewSiteTunnelActive
+        ? l10n.networkStatus_webViewSiteTunnel
+        : l10n.networkStatus_systemNetwork;
+
+    final activeTemplate =
+        FingerprintPreset.labelFor(status.templatePreset) ??
+        switch (status.templateSource) {
+          'sampled' => l10n.fingerprintPreset_sampled,
+          'cached' => l10n.fingerprintPreset_cached,
+          _ => l10n.fingerprintPreset_standard,
+        };
+    final selectedTemplate = FingerprintPreset.labelFor(
+      settings.fingerprintPreset,
+    );
+    final templateName = selectedTemplate ??
+        (status.running
+            ? '${l10n.fingerprintPreset_auto} · $activeTemplate'
+            : l10n.fingerprintPreset_auto);
+
     return NetworkConnectionOverview(
       phase: applying
           ? ConnectionPhase.applying
@@ -132,20 +197,13 @@ class _ConnectionOverview extends StatelessWidget {
       outbound: fallback ? l10n.networkStatus_systemNetwork : coreOutbound,
       webViewOutbound: coreOutbound,
       compatibility: webview.effectiveEnabled,
-      webViewViaCore: status.running && status.webViewMitm,
+      webViewViaCore: webViewViaCore,
+      webViewRouteLabel: webViewRouteLabel,
+      highlightedNodeId: highlightNodeId,
       onRestart: service.restartProxy,
-      templateName:
-          FingerprintPreset.labelFor(settings.fingerprintPreset) ??
-          l10n.fingerprintPreset_auto,
+      templateName: templateName,
       templateDetail: status.running
-          ? l10n.fingerprintPreset_active(
-              FingerprintPreset.labelFor(status.templatePreset) ??
-                  switch (status.templateSource) {
-                    'sampled' => l10n.fingerprintPreset_sampled,
-                    'cached' => l10n.fingerprintPreset_cached,
-                    _ => l10n.fingerprintPreset_standard,
-                  },
-            )
+          ? l10n.fingerprintPreset_active(activeTemplate)
           : l10n.networkStatus_fallbackScope,
       onTemplate: () async {
         final result = await showAppDialog<String>(
@@ -173,9 +231,11 @@ class _ConnectionOverview extends StatelessWidget {
         AnimatedBuilder(
           animation: Listenable.merge([
             webview.notifier,
+            webview.autoFallbackNotifier,
             webview.effectiveNotifier,
+            service.notifier,
           ]),
-          builder: (context, _) => _WebViewSwitch(webview: webview),
+          builder: (context, _) => WebViewChannelSwitches(webview: webview),
         ),
       ),
     );
@@ -326,6 +386,112 @@ class _SessionCompatRow extends StatelessWidget {
   }
 }
 
+/// 检测到 Core 与 WebView 通道协议不一致时的提示行。
+class _ProtocolMismatchRow extends StatelessWidget {
+  const _ProtocolMismatchRow({required this.report});
+
+  final CfChannelTraceReport report;
+
+  Future<void> _confirmForceHttp3(BuildContext context) async {
+    final l10n = context.l10n;
+    final confirmed = await showAppDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: Text(l10n.cf_protocolMismatchForceH3ConfirmTitle),
+        content: Text(l10n.cf_protocolMismatchForceH3ConfirmDesc),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: Text(l10n.common_cancel),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: Text(l10n.cf_protocolMismatchForceH3Action),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+    await NetworkSettingsService.instance.setAllowUncalibratedHttp3(true);
+    CfChannelTraceProbe.instance.clearProtocolMismatch();
+    CfChallengeService().resetCooldown();
+    final webview = WebViewAdapterSettingsService.instance;
+    if (webview.sessionFallbackEnabled) {
+      webview.disableSessionFallback();
+    }
+    ToastService.showSuccess(S.current.cf_protocolMismatchForceH3Enabled);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = context.l10n;
+    final muted = Theme.of(context).colorScheme.onSurfaceVariant;
+    final supportsSiteTunnel = NetworkSettingsService.supportsWebViewSiteTunnel;
+    return _NoticeRow(
+      icon: Symbols.sync_alt_rounded,
+      message: l10n.cf_protocolMismatchHint(
+        report.core.http ?? 'http/2',
+        report.webview.http ?? 'http/3',
+      ),
+      actions: [
+        // 弱化备选：允许用户显式在无模板场景强制尝试 HTTP/3（带二次确认）
+        TextButton(
+          style: TextButton.styleFrom(foregroundColor: muted),
+          onPressed: () => _confirmForceHttp3(context),
+          child: Text(l10n.cf_protocolMismatchForceH3Action),
+        ),
+        if (supportsSiteTunnel)
+          TextButton(
+            onPressed: enableSiteTunnelFromNotice,
+            child: Text(l10n.cf_protocolMismatchEnableAction),
+          ),
+      ],
+    );
+  }
+}
+
+/// 检测到 Core 与 WebView 出口 IP 不一致时的提示行。
+class _ExitIpMismatchRow extends StatelessWidget {
+  const _ExitIpMismatchRow({required this.canRecommendSiteTunnel});
+
+  final bool canRecommendSiteTunnel;
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = context.l10n;
+    final muted = Theme.of(context).colorScheme.onSurfaceVariant;
+    return _NoticeRow(
+      icon: canRecommendSiteTunnel
+          ? Symbols.sync_alt_rounded
+          : Symbols.call_split_rounded,
+      message: canRecommendSiteTunnel
+          ? l10n.cf_exitIpMismatchUseSiteTunnelHint
+          : l10n.cf_exitIpMismatchHint,
+      actions: [
+        if (canRecommendSiteTunnel) ...[
+          TextButton(
+            style: TextButton.styleFrom(foregroundColor: muted),
+            onPressed: () async {
+              await enableSessionCompatFromExitIpNotice(context: context);
+            },
+            child: Text(l10n.cf_exitIpMismatchEnableCompatAction),
+          ),
+          TextButton(
+            onPressed: enableSiteTunnelFromNotice,
+            child: Text(l10n.cf_exitIpMismatchEnableSiteTunnelAction),
+          ),
+        ] else
+          TextButton(
+            onPressed: () async {
+              await enableSessionCompatFromExitIpNotice(context: context);
+            },
+            child: Text(l10n.cf_exitIpMismatchEnableCompatAction),
+          ),
+      ],
+    );
+  }
+}
+
 /// 卡片内的提示行：图标 + 说明（可带详情）+ 操作按钮。
 class _NoticeRow extends StatelessWidget {
   const _NoticeRow({
@@ -380,43 +546,6 @@ class _NoticeRow extends StatelessWidget {
             ),
         ],
       ),
-    );
-  }
-}
-
-/// 兼容模式开关：主站 API 改由 WebView 代发。
-class _WebViewSwitch extends StatelessWidget {
-  const _WebViewSwitch({required this.webview});
-
-  final WebViewAdapterSettingsService webview;
-
-  @override
-  Widget build(BuildContext context) {
-    final l10n = context.l10n;
-    final enabled = webview.enabled;
-    return SwitchListTile(
-      secondary: Icon(
-        Symbols.language_rounded,
-        fill: enabled ? 1 : 0,
-        color: enabled ? context.emphasis.selected : null,
-      ),
-      title: Text(l10n.webviewAdapter_title),
-      subtitle: Text(
-        enabled
-            ? l10n.webviewAdapter_enabledDesc
-            : l10n.webviewAdapter_disabledDesc,
-      ),
-      value: enabled,
-      onChanged: (value) async {
-        // Windows 下 DoH 开着时 WebView 经核心 MITM，需要先装好受信任 CA
-        if (value &&
-            Platform.isWindows &&
-            NetworkSettingsService.instance.current.dohEnabled &&
-            !await ensureWindowsCertTrusted(context)) {
-          return;
-        }
-        await webview.setEnabled(value);
-      },
     );
   }
 }

@@ -19,9 +19,9 @@ import '../widgets/layout/master_detail_layout.dart';
 import 'about_page.dart';
 import 'appearance_page.dart';
 import 'bottom_nav_settings_page.dart';
+import 'cloud_bookmark_settings_page.dart';
 import 'data_management_page.dart';
 import 'network_settings_page/network_settings_page.dart';
-import 'notion_settings_page.dart';
 import 'preferences_page.dart';
 import 'reading_settings_page.dart';
 import 'shortcut_settings_page.dart';
@@ -64,9 +64,11 @@ class SettingsPage extends ConsumerStatefulWidget {
 
 class _SettingsPageState extends ConsumerState<SettingsPage> {
   final _routeInteractionObserver = RouteInteractionObserver();
+  final _escFallbackObserver = EscFallbackObserver();
   final _searchController = TextEditingController();
   final _focusNode = FocusNode();
   final _detailNavigatorKey = GlobalKey<NavigatorState>();
+  bool _hasParallelNavigator = false;
   late final ShortcutSurfaceBinding _shortcutSurfaceBinding =
       ShortcutSurfaceBinding(
         ref: ref,
@@ -108,8 +110,14 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
     navigator.popUntil((candidate) => identical(candidate, route));
   }
 
+  void _cleanupDetailEscFallbackEntries() {
+    EscFallbackObserver.removeAllForNavigator(_detailNavigatorKey.currentState);
+    _escFallbackObserver.detach();
+  }
+
   @override
   void dispose() {
+    _cleanupDetailEscFallbackEntries();
     _shortcutSurfaceBinding.disposeDeferred();
     _searchController.dispose();
     _focusNode.dispose();
@@ -124,7 +132,14 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
 
     final master = _buildSettingsScaffold(theme, l10n, isSearching);
     final canShowParallel = SettingsPage.canShowParallelFor(context);
-    if (!canShowParallel) return master;
+    if (!canShowParallel) {
+      if (_hasParallelNavigator) {
+        _hasParallelNavigator = false;
+        _cleanupDetailEscFallbackEntries();
+      }
+      return master;
+    }
+    _hasParallelNavigator = true;
 
     return MasterDetailLayout(
       masterWidth: SettingsPage.parallelMasterWidth,
@@ -138,7 +153,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
         // 内栏子页登记 ESC 兜底(共享全局登记表):有子页时 ESC 先退
         // 子页;退到内栏基层(isFirst 不登记)后落回设置页自身 surface
         // 关整页——修掉"宽屏设置 ESC 直接关整页"的旧行为。
-        observers: [_routeInteractionObserver, EscFallbackObserver()],
+        observers: [_routeInteractionObserver, _escFallbackObserver],
         onGenerateRoute: (_) => InteractionPageRoute(
           settings: const RouteSettings(name: 'settings-detail-empty'),
           builder: (_) => _buildDetailEmptyState(theme),
@@ -169,38 +184,37 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
           // 搜索栏
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
-            child: TextField(
-              controller: _searchController,
-              focusNode: _focusNode,
-              onChanged: (value) => setState(() => _query = value.trim()),
-              decoration: InputDecoration(
-                hintText: l10n.settings_searchHint,
-                prefixIcon: const Icon(Symbols.search_rounded, size: 20),
-                suffixIcon: _query.isNotEmpty
-                    ? IconButton(
-                        icon: const Icon(Symbols.clear_rounded, size: 18),
-                        onPressed: () {
-                          _searchController.clear();
-                          setState(() => _query = '');
-                          _focusNode.unfocus();
-                        },
-                      )
-                    : null,
-                filled: true,
-                fillColor: theme.colorScheme.surfaceContainerHighest.withValues(
-                  alpha: 0.4,
-                ),
-                border: OutlineInputBorder(
-                  borderRadius: context.shapes.borderRadius(24),
-                  borderSide: BorderSide.none,
-                ),
-                contentPadding: const EdgeInsets.symmetric(
-                  horizontal: 16,
-                  vertical: 10,
-                ),
-                isDense: true,
+            child: InputFieldShell(
+              radius: 24,
+              color: theme.colorScheme.surfaceContainerHighest.withValues(
+                alpha: 0.4,
               ),
-              style: theme.textTheme.bodyMedium,
+              child: TextField(
+                controller: _searchController,
+                focusNode: _focusNode,
+                onChanged: (value) => setState(() => _query = value.trim()),
+                textAlignVertical: TextAlignVertical.center,
+                decoration: InputDecoration(
+                  hintText: l10n.settings_searchHint,
+                  prefixIcon: const Icon(Symbols.search_rounded, size: 20),
+                  suffixIcon: _query.isNotEmpty
+                      ? IconButton(
+                          icon: const Icon(Symbols.clear_rounded, size: 18),
+                          onPressed: () {
+                            _searchController.clear();
+                            setState(() => _query = '');
+                            _focusNode.unfocus();
+                          },
+                        )
+                      : null,
+                  contentPadding: const EdgeInsets.symmetric(
+                    horizontal: 16,
+                    vertical: 10,
+                  ),
+                  isDense: true,
+                ),
+                style: theme.textTheme.bodyMedium,
+              ),
             ),
           ),
           // 内容区域
@@ -291,15 +305,15 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
       );
     }
 
-    return ListView.separated(
+    return ListView.builder(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
       itemCount: filtered.length,
-      separatorBuilder: (_, _) => const SizedBox(height: 3),
       itemBuilder: (context, index) {
         final result = filtered[index];
         return SegmentedCardItem(
           index: index,
           count: filtered.length,
+          gap: 3,
           child: ListTile(
             leading: Container(
               padding: const EdgeInsets.all(6),
@@ -390,10 +404,12 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
               onTap: () => _openSettingsPage((_) => const DataManagementPage()),
             ),
             _buildOptionTile(
-              icon: Symbols.cloud_sync_rounded,
+              icon: Symbols.bookmarks_rounded,
               iconColor: context.appColors.deepPurple,
-              title: l10n.notion_title,
-              onTap: () => _openSettingsPage((_) => const NotionSettingsPage()),
+              title: l10n.bookmarkSync_settingsTitle,
+              onTap: () => _openSettingsPage(
+                (_) => const CloudBookmarkSettingsPage(),
+              ),
             ),
             // 快捷键（仅桌面端）
             if (PlatformUtils.isDesktop)

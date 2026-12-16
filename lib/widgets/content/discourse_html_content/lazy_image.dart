@@ -1,9 +1,14 @@
+import 'dart:collection';
+
 import 'package:common_ui/common_ui.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:app_icons/app_icons.dart';
 import 'package:m3e_ui/m3e_ui.dart';
+import 'package:fluxdo_render/fluxdo_render.dart'
+    show ContentTapTarget, ImageLinkScope;
 
-import '../../../services/blob_image_cache.dart';
+import '../../../services/blob_image_cache.dart' show SvgImageResponse;
+import '../../../services/discourse_cache_manager.dart';
 import '../../../services/image_decode_spec_memo.dart';
 import '../../../services/media_geometry_memo.dart';
 import '../../../utils/frame_jank_monitor.dart';
@@ -39,12 +44,34 @@ class LazyImage extends StatefulWidget {
   /// 见 build 内注释。
   static const int _kMaxDecodeHeight = 4096;
 
+  /// 无声明尺寸图片的实测宽高比记忆上限（LRU 淘汰最久未用项）。
+  @visibleForTesting
+  static const int maxKnownAspectRatios = 512;
+
+  @visibleForTesting
+  static void debugRememberAspectRatio(String key, double ratio) =>
+      _LazyImageState._rememberAspectRatio(key, ratio);
+
+  @visibleForTesting
+  static double? debugLookupAspectRatio(String key) =>
+      _LazyImageState._lookupAspectRatio(key);
+
+  @visibleForTesting
+  static int get debugKnownAspectRatioCount =>
+      _LazyImageState._knownAspectRatios.length;
+
+  @visibleForTesting
+  static void debugClearKnownAspectRatios() =>
+      _LazyImageState._knownAspectRatios.clear();
+
   final ImageProvider imageProvider;
   final double? width;
   final double? height;
   final BoxFit fit;
   final String heroTag;
-  final VoidCallback? onTap;
+
+  /// 同一地址可能在帖子里按多种尺寸解码，点击时直接交出这张图的 provider。
+  final ValueChanged<ImageProvider>? onTap;
 
   /// 打开菜单时传入屏幕上正在使用的解码规格，预览可直接接续同一条图片流。
   final void Function(
@@ -105,7 +132,24 @@ class _LazyImageState extends State<LazyImage> {
   /// 回跳(SCROLL-PROBE 抓到的负偏移区 backward jump 的图片份额)。
   /// 有记忆后重建首帧即以真实比例占位,重访零布局变化 —— 与
   /// DiscourseVideoPlayer 的比例记忆同款策略。
-  static final Map<String, double> _knownAspectRatios = {};
+  static final LinkedHashMap<String, double> _knownAspectRatios =
+      LinkedHashMap<String, double>();
+
+  static double? _lookupAspectRatio(String key) {
+    final value = _knownAspectRatios.remove(key);
+    if (value != null) {
+      _knownAspectRatios[key] = value;
+    }
+    return value;
+  }
+
+  static void _rememberAspectRatio(String key, double ratio) {
+    _knownAspectRatios.remove(key);
+    _knownAspectRatios[key] = ratio;
+    while (_knownAspectRatios.length > LazyImage.maxKnownAspectRatios) {
+      _knownAspectRatios.remove(_knownAspectRatios.keys.first);
+    }
+  }
 
   /// 本次会话解析到的实测比例(优先于静态记忆,驱动 AspectRatio)
   double? _resolvedRatio;
@@ -172,6 +216,9 @@ class _LazyImageState extends State<LazyImage> {
   /// ImageCache 条目,不产生第二次解码),记入比例记忆。仅无声明尺寸
   /// 的图需要;拿到首帧即移除监听。经 ScrollAware 包装,快滚中不首发。
   void _resolveRatioIfNeeded() {
+    if (widget.cacheKey case final url? when DiscourseSvgView.isKnownSvg(url)) {
+      return;
+    }
     if (_hasFixedBox || _ratioListener != null) return;
 
     final stream = ScrollAwareImageProvider(
@@ -186,7 +233,7 @@ class _LazyImageState extends State<LazyImage> {
       if (ratio == null) return;
       final key = widget.cacheKey;
       if (key != null && key.isNotEmpty) {
-        _knownAspectRatios[key] = ratio;
+        _rememberAspectRatio(key, ratio);
         // 持久备忘:冷启动后首次挂载也能加载前预留精确高度
         MediaGeometryMemo.remember(key, imgW, imgH);
       }
@@ -247,11 +294,10 @@ class _LazyImageState extends State<LazyImage> {
       screenW,
     );
     final cacheWidth = (logicalWidth * dpr).round().clamp(1, 1 << 16);
-    final provider = ResizeImage(
+    final provider = resizeContentImage(
       widget.imageProvider,
       width: cacheWidth,
       height: LazyImage._kMaxDecodeHeight,
-      policy: ResizeImagePolicy.fit,
     );
     final key = widget.cacheKey;
     if (key != null) ImageDecodeSpecMemo.remember(key, provider);
@@ -308,91 +354,114 @@ class _LazyImageState extends State<LazyImage> {
     }
 
     final provider = _buildProvider(context);
-    final imageChild = Image(
-      // 解码目标宽 = 显示逻辑宽 × dpr(见 _buildProvider);与比例监听
-      // 使用同一 provider 参数,共享 ImageStream 与缓存条目
-      image: provider,
-      fit: widget.fit,
-      width: width,
-      height: height,
-      // provider 变化(如窗口宽变化导致解码宽变)时保留旧帧,避免闪白
-      gaplessPlayback: true,
-      frameBuilder: (context, child, frame, wasSynchronouslyLoaded) {
-        if (frame == null) return placeholderBox();
-        // 首绘闸门:缓存同步命中(纹理早已上传)与已获准的直接显示;
-        // 新解码完成的图申请本帧名额,拿不到先继续占位,获准回调里
-        // setState 放行 —— 多图同帧集中上传由此摊成逐帧一张
-        if (wasSynchronouslyLoaded) {
-          if (!_syncPaintNoted) {
-            _syncPaintNoted = true;
-            FrameJankMonitor.noteBuild('img≈${(width ?? 0).round()}w');
-          }
-          return child;
-        }
-        if (_paintAdmitted) return child;
-        if (_gateWaiter == null) {
-          final waiter = _handleGateAdmitted;
-          if (ImagePaintGate.admit(waiter)) {
-            _paintAdmitted = true;
-            FrameJankMonitor.noteBuild('img+${(width ?? 0).round()}w');
-            return child;
-          }
-          _gateWaiter = waiter;
-        }
-        return placeholderBox();
-      },
-      loadingBuilder: (context, child, loadingProgress) {
-        // 无进度事件(AVIF/native 动图全程、网络图首字节前)时,child 已由
-        // frameBuilder 决定(占位或图),直接透传;有进度时显示进度值。
-        if (loadingProgress == null) return child;
-        if (loadingProgress.expectedTotalBytes == null) return child;
-        return placeholderBox(
-          progress:
-              loadingProgress.cumulativeBytesLoaded /
-              loadingProgress.expectedTotalBytes!,
-        );
-      },
-      errorBuilder: (context, error, stackTrace) {
-        Widget broken(BuildContext ctx) => Container(
-          width: width,
-          height: height ?? 200,
-          alignment: Alignment.center,
-          decoration: ShapeDecoration(
-            color: theme.colorScheme.surfaceContainerHighest.withValues(
-              alpha: 0.2,
+    final knownSvg =
+        widget.cacheKey != null &&
+        DiscourseSvgView.isKnownSvg(widget.cacheKey!);
+    final imageChild = knownSvg
+        ? ContentTapTarget(
+            onTap: ImageLinkScope.maybeOf(context),
+            behavior: HitTestBehavior.opaque,
+            child: DiscourseSvgView(
+              url: widget.cacheKey!,
+              width: width,
+              height: height,
+              fit: widget.fit,
             ),
-            shape: RoundedSuperellipseBorder(
-              borderRadius: context.shapes.borderRadius(8),
-            ),
-          ),
-          child: Icon(
-            Symbols.broken_image_rounded,
-            color: theme.colorScheme.outline,
-            size: 32,
-          ),
-        );
-        // 解码失败兜底:无 .svg 扩展名的 SVG(动态徽章服务等)会流到
-        // 这里,按字节嗅探转入统一 SVG 管线;非 SVG 才显示破图。
-        final url = widget.cacheKey;
-        if (url != null && url.startsWith('http')) {
-          return SvgSniffFallback(
-            url: url,
+          )
+        : Image(
+            // 解码目标宽 = 显示逻辑宽 × dpr(见 _buildProvider);与比例监听
+            // 使用同一 provider 参数,共享 ImageStream 与缓存条目
+            image: provider,
+            fit: widget.fit,
             width: width,
             height: height,
-            fit: widget.fit,
-            brokenBuilder: broken,
+            // provider 变化(如窗口宽变化导致解码宽变)时保留旧帧,避免闪白
+            gaplessPlayback: true,
+            frameBuilder: (context, child, frame, wasSynchronouslyLoaded) {
+              if (frame == null) return placeholderBox();
+              // 首绘闸门:缓存同步命中(纹理早已上传)与已获准的直接显示;
+              // 新解码完成的图申请本帧名额,拿不到先继续占位,获准回调里
+              // setState 放行 —— 多图同帧集中上传由此摊成逐帧一张
+              if (wasSynchronouslyLoaded) {
+                if (!_syncPaintNoted) {
+                  _syncPaintNoted = true;
+                  FrameJankMonitor.noteBuild('img≈${(width ?? 0).round()}w');
+                }
+                return child;
+              }
+              if (_paintAdmitted) return child;
+              if (_gateWaiter == null) {
+                final waiter = _handleGateAdmitted;
+                if (ImagePaintGate.admit(waiter)) {
+                  _paintAdmitted = true;
+                  FrameJankMonitor.noteBuild('img+${(width ?? 0).round()}w');
+                  return child;
+                }
+                _gateWaiter = waiter;
+              }
+              return placeholderBox();
+            },
+            loadingBuilder: (context, child, loadingProgress) {
+              // 无进度事件(AVIF/native 动图全程、网络图首字节前)时,child 已由
+              // frameBuilder 决定(占位或图),直接透传;有进度时显示进度值。
+              if (loadingProgress == null) return child;
+              if (loadingProgress.expectedTotalBytes == null) return child;
+              return placeholderBox(
+                progress:
+                    loadingProgress.cumulativeBytesLoaded /
+                    loadingProgress.expectedTotalBytes!,
+              );
+            },
+            errorBuilder: (context, error, stackTrace) {
+              Widget broken(BuildContext ctx) => Container(
+                width: width,
+                height: height ?? 200,
+                alignment: Alignment.center,
+                decoration: ShapeDecoration(
+                  color: theme.colorScheme.surfaceContainerHighest.withValues(
+                    alpha: 0.2,
+                  ),
+                  shape: RoundedSuperellipseBorder(
+                    borderRadius: context.shapes.borderRadius(8),
+                  ),
+                ),
+                child: Icon(
+                  Symbols.broken_image_rounded,
+                  color: theme.colorScheme.outline,
+                  size: 32,
+                ),
+              );
+              // 解码失败兜底:无 .svg 扩展名的 SVG(动态徽章服务等)会流到
+              // 这里,按字节嗅探转入统一 SVG 管线;非 SVG 才显示破图。
+              final url = widget.cacheKey;
+              if (url != null && url.startsWith('http')) {
+                final linkTap = ImageLinkScope.maybeOf(context);
+                return ContentTapTarget(
+                  // 无扩展名的 SVG 主体也保留链接，内部播放按钮独立处理点击。
+                  onTap: linkTap,
+                  behavior: HitTestBehavior.opaque,
+                  child: SvgSniffFallback(
+                    url: url,
+                    initialBytes: error is SvgImageResponse
+                        ? error.bytes
+                        : null,
+                    width: width,
+                    height: height,
+                    fit: widget.fit,
+                    brokenBuilder: broken,
+                  ),
+                );
+              }
+              return broken(context);
+            },
           );
-        }
-        return broken(context);
-      },
-    );
 
     // 使用 HeroImage 封装 Hero 动画及可见性控制
     Widget imageWidget = HeroImage(
       heroTag: widget.heroTag,
-      onTap: widget.onTap,
+      onTap: widget.onTap == null ? null : () => widget.onTap?.call(provider),
       coverFlight: widget.coverFlight,
-      flightImage: widget.coverFlight ? provider : null,
+      flightImage: widget.coverFlight && !knownSvg ? provider : null,
       flightRadius: widget.flightRadius,
       child: imageChild,
     );
@@ -435,12 +504,12 @@ class _LazyImageState extends State<LazyImage> {
     var knownRatio = _resolvedRatio;
     final memoKey = widget.cacheKey;
     if (knownRatio == null && memoKey != null && memoKey.isNotEmpty) {
-      knownRatio = _knownAspectRatios[memoKey];
+      knownRatio = _lookupAspectRatio(memoKey);
       if (knownRatio == null) {
         final memo = MediaGeometryMemo.peek(memoKey);
         if (memo != null && memo.$2 > 0) {
           knownRatio = memo.$1 / memo.$2;
-          _knownAspectRatios[memoKey] = knownRatio;
+          _rememberAspectRatio(memoKey, knownRatio);
         }
       }
     }

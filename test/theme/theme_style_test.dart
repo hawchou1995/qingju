@@ -1,5 +1,7 @@
 import 'package:common_ui/common_ui.dart';
+import 'package:fluxdo/models/content_display_style.dart';
 import 'package:fluxdo/providers/theme_provider.dart';
+import 'package:fluxdo/services/fonts/font_catalog.dart';
 import 'package:fluxdo/theme/app_colors.dart';
 import 'package:fluxdo/theme/app_theme.dart';
 import 'package:fluxdo/theme/theme_registry.dart';
@@ -10,7 +12,13 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:m3e_ui/m3e_ui.dart';
 
-ThemeData _build(ThemeStyle style, {Brightness brightness = Brightness.light}) {
+import '../helpers/input_field_shell.dart';
+
+ThemeData _build(
+  ThemeStyle style, {
+  Brightness brightness = Brightness.light,
+  String bodyFont = FontChoice.system,
+}) {
   final scheme = ColorScheme.fromSeed(
     seedColor: const Color(0xFF3366CC),
     brightness: brightness,
@@ -19,7 +27,12 @@ ThemeData _build(ThemeStyle style, {Brightness brightness = Brightness.light}) {
     scheme,
     AppColors.material(brightness),
     UiShapes.standard,
-    const ThemeState(mode: ThemeMode.light, seedColor: Color(0xFF3366CC)),
+    ThemeState(
+      mode: ThemeMode.light,
+      seedColor: const Color(0xFF3366CC),
+      bodyFont: bodyFont,
+      loadedFonts: {bodyFont},
+    ),
     fullscreenSwipeBack: false,
     pageBackground: false,
     style: style,
@@ -191,63 +204,82 @@ void main() {
   });
 
   group('输入框外壳', () {
-    Future<void> pump(WidgetTester tester, {required bool focus}) async {
+    Future<void> pump(WidgetTester tester, ThemeData theme) async {
       await tester.pumpWidget(
         MaterialApp(
-          theme: _build(ThemeRegistry.minimal.style),
-          home: Scaffold(
+          theme: theme,
+          home: const Scaffold(
             body: Center(
               child: SizedBox(
                 width: 240,
                 child: InputFieldShell(
                   height: 40,
-                  padding: const EdgeInsets.only(left: 8),
+                  padding: EdgeInsets.only(left: 8),
                   radius: 20,
-                  child: TextField(
-                    autofocus: focus,
-                    decoration: const InputDecoration(border: InputBorder.none),
-                  ),
+                  child: TextField(decoration: InputDecoration(hintText: '搜索')),
                 ),
               ),
             ),
           ),
         ),
       );
-      // 自动聚焦在下一帧生效，外壳收到焦点变化后再重建一次
-      await tester.pump();
-      await tester.pump();
+      await tester.pumpAndSettle();
     }
 
-    BorderSide shellSide(WidgetTester tester) {
-      final container = tester.widget<Container>(
-        find.descendant(
-          of: find.byType(InputFieldShell),
-          matching: find.byType(Container),
+    Container shellContainer(WidgetTester tester) => tester.widget<Container>(
+      find.descendant(
+        of: find.byType(InputFieldShell),
+        matching: find.byWidgetPredicate(
+          (widget) =>
+              widget is Container && widget.decoration is ShapeDecoration,
         ),
+      ),
+    );
+
+    void expectStroke(WidgetTester tester, InputBorder? themeBorder) {
+      final container = shellContainer(tester);
+      expectInputShellStroke(
+        stroke: (container.foregroundDecoration! as ShapeDecoration).shape,
+        outline:
+            (container.decoration! as ShapeDecoration).shape
+                as RoundedSuperellipseBorder,
+        size: const Size(240, 40),
+        themeBorder: themeBorder,
       );
-      final decoration = container.foregroundDecoration as ShapeDecoration?;
-      final shape = decoration?.shape as RoundedSuperellipseBorder?;
-      return shape?.side ?? BorderSide.none;
     }
 
-    testWidgets('主题边框画在外壳轮廓上，聚焦时换高亮色', (tester) async {
-      final theme = _build(ThemeRegistry.minimal.style);
-      await pump(tester, focus: false);
-      expect(shellSide(tester).color, theme.colorScheme.outlineVariant);
-      await tester.tap(find.byType(TextField));
-      await tester.pump();
-      expect(shellSide(tester).width, 1.5);
-      expect(shellSide(tester).color, theme.colorScheme.onSurface);
-    });
+    for (final inputs in [InputStyle.outlined, InputStyle.underline]) {
+      testWidgets('$inputs 外壳随主题绘制常态和聚焦边线', (tester) async {
+        final theme = _build(
+          ThemeRegistry.minimal.style.copyWith(inputs: inputs),
+        );
+        await pump(tester, theme);
+        final inputTheme = theme.inputDecorationTheme;
+        expectStroke(tester, inputTheme.enabledBorder);
 
-    testWidgets('里面的输入框不再画自己的边框，不会与外壳错位', (tester) async {
-      await pump(tester, focus: true);
-      final decorator = tester.widget<InputDecorator>(
-        find.byType(InputDecorator),
-      );
-      expect(decorator.decoration.focusedBorder, InputBorder.none);
-      expect(decorator.decoration.enabledBorder, InputBorder.none);
-    });
+        await tester.tap(find.byType(TextField));
+        await tester.pumpAndSettle();
+        expectStroke(tester, inputTheme.focusedBorder);
+        final decorator = tester.widget<InputDecorator>(
+          find.byType(InputDecorator),
+        );
+        expect(decorator.isFocused, isTrue);
+        expect(decorator.decoration.focusedBorder, InputBorder.none);
+        expect(decorator.decoration.enabledBorder, InputBorder.none);
+
+        final input = find.byType(EditableText);
+        final editable = tester.state<EditableTextState>(input);
+        await tester.enterText(input, '关键词');
+        await tester.pumpAndSettle();
+        expect(tester.state<EditableTextState>(input), same(editable));
+        expect(editable.widget.controller.text, '关键词');
+        expect(editable.widget.focusNode.hasFocus, isTrue);
+
+        editable.widget.focusNode.unfocus();
+        await tester.pumpAndSettle();
+        expectStroke(tester, inputTheme.enabledBorder);
+      });
+    }
 
     testWidgets('无边框输入框在描边、下划线主题下聚焦也不画框', (tester) async {
       for (final inputs in [InputStyle.outlined, InputStyle.underline]) {
@@ -257,9 +289,8 @@ void main() {
             home: Scaffold(
               body: TextField(
                 autofocus: true,
-                decoration: const InputDecoration(
-                  hintText: '标题',
-                ).withoutBorder(),
+                decoration: const InputDecoration(hintText: '标题')
+                    .withoutBorder(),
               ),
             ),
           ),
@@ -273,35 +304,121 @@ void main() {
       }
     });
 
-    testWidgets('Material 主题没有输入框边框，外壳不画线', (tester) async {
+    testWidgets('Material 填充主题：常态无描边，聚焦画强调色描边，且无边框输入框不继承填充', (
+      tester,
+    ) async {
+      final theme = _build(ThemeStyle.material);
+      final inputTheme = theme.inputDecorationTheme;
+      expect(inputTheme.filled, isTrue);
+      expect(inputTheme.enabledBorder, isA<RoundedSuperellipseInputBorder>());
+      expect(inputTheme.enabledBorder?.borderSide, BorderSide.none);
+      expect(inputTheme.focusedBorder?.borderSide.color, theme.colorScheme.primary);
+
+      await pump(tester, theme);
+      expectStroke(tester, inputTheme.enabledBorder);
+
+      await tester.tap(find.byType(TextField));
+      await tester.pumpAndSettle();
+      expectStroke(tester, inputTheme.focusedBorder);
+
+      // 无边框输入框清除默认填充与边框
       await tester.pumpWidget(
         MaterialApp(
-          theme: _build(ThemeStyle.material),
-          home: const Scaffold(
-            body: InputFieldShell(child: TextField(autofocus: true)),
+          theme: theme,
+          home: Scaffold(
+            body: TextField(
+              autofocus: true,
+              decoration: const InputDecoration(hintText: '标题').withoutBorder(),
+            ),
           ),
         ),
       );
       await tester.pump();
-      await tester.pump();
-      expect(shellSide(tester), BorderSide.none);
+      final decorator = tester.widget<InputDecorator>(
+        find.byType(InputDecorator),
+      );
+      expect(decorator.decoration.filled, isFalse);
+      expect(decorator.decoration.focusedBorder, InputBorder.none);
+      expect(decorator.decoration.enabledBorder, InputBorder.none);
+    });
+
+    test('Checkbox / Radio / DropdownMenu 跟随主题超椭圆与控件色', () {
+      for (final style in [ThemeStyle.material, ThemeRegistry.minimal.style]) {
+        final theme = _build(style);
+        expect(theme.checkboxTheme.shape, isA<RoundedSuperellipseBorder>());
+        final expectedControl = style.controls == ControlStyle.ink
+            ? theme.colorScheme.onSurface
+            : theme.colorScheme.primary;
+        expect(
+          theme.checkboxTheme.fillColor?.resolve({WidgetState.selected}),
+          expectedControl,
+        );
+        expect(
+          theme.radioTheme.fillColor?.resolve({WidgetState.selected}),
+          expectedControl,
+        );
+        expect(
+          theme.dropdownMenuTheme.menuStyle?.shape?.resolve({}),
+          isA<RoundedSuperellipseBorder>(),
+        );
+      }
     });
   });
 
   group('正文排版风格', () {
-    test('Material 不改正文', () {
+    setUpAll(FontCatalog.load);
+    tearDownAll(() => FontCatalog.setAll(const []));
+
+    test('Material 沿用标准正文排版并应用默认表格偏好', () {
       final style = _build(ThemeStyle.material).extension<FluxdoRenderStyle>();
-      expect(style, FluxdoRenderStyle.standard);
+      const defaults = ContentDisplayStyle.defaults;
+      expect(
+        style,
+        FluxdoRenderStyle.standard.copyWith(
+          tableStyle: defaults.tableStyle,
+          tableWidthMode: defaults.tableWidthMode,
+        ),
+      );
+      expect(style!.quoteBarWidth, 3.0);
+      expect(style.fontWeightAxisMap, isNull);
+    });
+
+    test('正文字体沿用标准字重，不额外注入 fontVariations 或轴映射', () {
+      final staticFont = _build(ThemeStyle.material, bodyFont: 'lxgw-wenkai');
+      expect(staticFont.textTheme.bodyMedium!.fontFamily, 'LXGW WenKai');
+      expect(
+        staticFont.extension<FluxdoRenderStyle>()!.fontWeightAxisMap,
+        isNull,
+      );
+
+      final variableFont = _build(ThemeStyle.material, bodyFont: 'oppo-sans');
+      expect(variableFont.textTheme.bodyMedium!.fontFamily, 'OPPO Sans');
+      expect(
+        variableFont.extension<FluxdoRenderStyle>()!.fontWeightAxisMap,
+        isNull,
+      );
+      expect(variableFont.textTheme.bodyMedium!.fontVariations, isNull);
     });
 
     test('宋体标题与细竖条引用', () {
       final style = _build(
         const ThemeStyle(titleFont: 'serif', quote: QuoteStyle.bar),
+        bodyFont: 'misans',
       ).extension<FluxdoRenderStyle>()!;
       expect(style.headingFontFamily, isNotNull);
       expect(style.headingFontFamilyFallback!.last, 'serif');
       expect(style.quoteBackground, isFalse);
-      expect(style.quoteBarWidth, lessThan(4));
+      expect(style.quoteBarWidth, 2.0);
+      expect(style.fontWeightAxisMap, isNull);
+      expect(style.headingFontWeightAxisMap, isNull);
+
+      final staticHeading = _build(
+        const ThemeStyle(titleFont: 'lxgw-wenkai'),
+        bodyFont: 'misans',
+      ).extension<FluxdoRenderStyle>()!;
+      expect(staticHeading.headingFontFamily, 'LXGW WenKai');
+      expect(staticHeading.fontWeightAxisMap, isNull);
+      expect(staticHeading.headingFontWeightAxisMap, isNull);
     });
   });
 

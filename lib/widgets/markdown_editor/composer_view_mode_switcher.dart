@@ -1,5 +1,6 @@
-import 'package:material_ui/material_ui.dart';
 import 'package:app_icons/app_icons.dart';
+import 'package:common_ui/common_ui.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../../l10n/s.dart';
 import 'composer_page_chrome.dart';
@@ -33,7 +34,20 @@ class ComposerModeButton extends StatelessWidget {
         '${S.current.composerView_switch}: '
         '${rich ? S.current.composerView_source : S.current.composerView_rich}',
     onPressed: onPressed,
-    icon: Icon(rich ? Symbols.code_rounded : Symbols.wysiwyg_rounded, size: 21),
+    style: IconButton.styleFrom(
+      minimumSize: const Size(36, 32),
+      maximumSize: const Size(36, 36),
+      padding: EdgeInsets.zero,
+      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+    ),
+    icon: BlurReplaceSwitcher(
+      preset: BlurTransitionPreset.micro,
+      child: Icon(
+        rich ? Symbols.code_rounded : Symbols.wysiwyg_rounded,
+        key: ValueKey<bool>(rich),
+        size: 19,
+      ),
+    ),
   );
 }
 

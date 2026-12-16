@@ -144,6 +144,7 @@ class NavEntryRegistry {
 
   /// 根据用户登录状态过滤可用 entry
   static bool isAvailable(NavEntry entry, User? user) {
+    if (!entry.available) return false;
     if (!entry.requiresLogin) return true;
     return user != null;
   }

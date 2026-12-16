@@ -130,7 +130,7 @@ class _IconEmojiPickerState extends State<IconEmojiPicker>
         ),
         SizedBox(
           height: 200,
-          child: TabBarView(
+          child: DirectionalTabBarView(
             controller: _tabController,
             children: [
               // 图标 tab
@@ -160,8 +160,6 @@ class _IconEmojiPickerState extends State<IconEmojiPicker>
                       style: const TextStyle(fontSize: 22),
                       decoration: InputDecoration(
                         hintText: AiL10n.current.quickPromptsEmojiInputHint,
-                        border: OutlineInputBorder(
-                            borderRadius: context.shapes.borderRadius(4)),
                         isDense: true,
                       ),
                       onChanged: (value) {

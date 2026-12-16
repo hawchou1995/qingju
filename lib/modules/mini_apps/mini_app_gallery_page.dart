@@ -72,9 +72,25 @@ class _MiniAppGalleryPageState extends ConsumerState<MiniAppGalleryPage> {
   @override
   void initState() {
     super.initState();
-    _directory = MiniAppDirectoryController(
-      ref.read(miniAppServiceProvider).directory,
-    );
+    _directory = MiniAppDirectoryController(({
+      required sort,
+      required query,
+      required favorites,
+      required page,
+    }) async {
+      final result = await ref
+          .read(miniAppServiceProvider)
+          .directory(
+            sort: sort,
+            query: query,
+            favorites: favorites,
+            page: page,
+          );
+      if (mounted) {
+        ref.read(miniAppMetadataCacheProvider).rememberAll(result.apps);
+      }
+      return result;
+    });
     _wasActive = _active;
     widget.activity?.addListener(_activityChanged);
     if (_active) _directory.refresh();
@@ -571,13 +587,14 @@ class _MiniAppGalleryPageState extends ConsumerState<MiniAppGalleryPage> {
                   .floor()
                   .clamp(1, 3);
           if (columns == 1) {
-            return SliverList.builder(
-              itemCount: apps.length,
-              itemBuilder: (context, index) => Padding(
-                padding: const EdgeInsets.only(bottom: 3),
-                child: SegmentedCardItem(
+            return SliverPadding(
+              padding: const EdgeInsets.only(bottom: 3),
+              sliver: SliverList.builder(
+                itemCount: apps.length,
+                itemBuilder: (context, index) => SegmentedCardItem(
                   index: index,
                   count: apps.length,
+                  gap: 3,
                   child: _card(apps[index], row: true),
                 ),
               ),

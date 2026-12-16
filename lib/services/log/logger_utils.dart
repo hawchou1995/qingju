@@ -36,7 +36,7 @@ class LoggerUtils {
       stage = 'buildHeader';
       final header = await _buildShareHeader();
       stage = 'readLogs';
-      final logContent = await LogWriter.readAllContent();
+      final logContent = await readLogContent();
 
       stage = 'resolveLogDirectory';
       final logFile = await getLogFile();
@@ -202,7 +202,7 @@ class LoggerUtils {
       }
 
       // 网络配置信息
-      device.addAll(_getNetworkConfigMap());
+      device.addAll(await _getNetworkConfigMap());
 
       headers.add(device);
     } catch (_) {}
@@ -234,12 +234,14 @@ class LoggerUtils {
     // DOH 配置
     final doh = NetworkSettingsService.instance.current;
     if (doh.dohEnabled) {
-      final parts = <String>[S.current.common_enable];
-      if (doh.preferIPv6) parts.add('IPv6');
-      lines.add('DOH: ${parts.join(', ')}');
+      lines.add('DOH: ${S.current.common_enable}');
     } else {
       lines.add(S.current.deviceInfo_dohOff);
     }
+
+    lines.add(
+      '${S.current.networkSettings_ipProtocol}: ${doh.ipPreference.storageValue}',
+    );
 
     // HTTP 代理
     final proxy = ProxySettingsService.instance.current;
@@ -252,21 +254,20 @@ class LoggerUtils {
     return lines;
   }
 
-  /// 获取网络配置的 Map（用于分享日志头）
-  static Map<String, dynamic> _getNetworkConfigMap() {
+  /// 获取网络配置的 Map（用于分享日志头，经后台控制 Isolate 异步采集核心诊断）。
+  static Future<Map<String, dynamic>> _getNetworkConfigMap() async {
     final map = <String, dynamic>{};
 
     map['adapter'] = resolveEffectiveAdapter().type.name;
 
     final doh = NetworkSettingsService.instance.current;
     map['dohEnabled'] = doh.dohEnabled;
-    if (doh.dohEnabled) {
-      map['preferIPv6'] = doh.preferIPv6;
-    }
+    map['ipPreference'] = doh.ipPreference.storageValue;
 
     final proxy = ProxySettingsService.instance.current;
+    final diagnostics = await NetCoreService.instance.readDiagnosticsAsync();
     map.addAll(
-      NetCoreService.instance.readDiagnostics().toLogFields(
+      diagnostics.toLogFields(
         appProxyEnabled: proxy.isValid,
       ),
     );
@@ -279,7 +280,7 @@ class LoggerUtils {
   /// 解析放 isolate，避免数 MB JSONL 在主线程 jsonDecode 造成掉帧。
   /// 对旧格式条目（无 level/type 字段）默认当作 error + general
   static Future<List<Map<String, dynamic>>> readLogEntries() async {
-    final content = await LogWriter.readAllContent();
+    final content = await readLogContent();
     if (content.trim().isEmpty) return [];
     return compute(_parseLogEntries, content);
   }

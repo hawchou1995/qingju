@@ -1,7 +1,7 @@
 [Desktop Entry]
 Name=FluxDO
 Comment=Linux.do client
-Exec=fluxdo %u
+Exec=fluxdo %U
 Icon=com.github.lingyan000.fluxdo
 Terminal=false
 Type=Application

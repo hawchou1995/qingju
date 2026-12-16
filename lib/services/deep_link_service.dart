@@ -4,6 +4,7 @@ import 'dart:async';
 
 import 'package:app_links/app_links.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../pages/topic_detail_page/topic_detail_page.dart';
 import '../pages/user_profile_page.dart';
@@ -15,7 +16,9 @@ import '../pages/webview_page.dart';
 import '../constants.dart';
 import '../modules/mini_apps/mini_app_navigation.dart';
 import '../utils/discourse_url_parser.dart';
-import 'discourse/discourse_service.dart';
+import '../providers/core_providers.dart';
+import '../widgets/common/loading_dialog.dart';
+import 'navigation/app_route_observer.dart';
 import 'user_api_key_login_flow.dart';
 import 'user_api_key_service.dart';
 
@@ -82,6 +85,12 @@ class DeepLinkService {
 
   /// 处理链接
   Future<void> _handleLink(Uri uri) async {
+    final now = DateTime.now();
+    if (_lastHandledUri == uri &&
+        _lastHandledTime != null &&
+        now.difference(_lastHandledTime!).inSeconds < 1) {
+      return;
+    }
     if (_navigatorContext == null) {
       debugPrint('DeepLinkService: 导航 context 未就绪');
       return;
@@ -96,13 +105,6 @@ class DeepLinkService {
     }
 
     // 防重复：1秒内相同链接不重复处理
-    final now = DateTime.now();
-    if (_lastHandledUri == uri &&
-        _lastHandledTime != null &&
-        now.difference(_lastHandledTime!).inSeconds < 1) {
-      debugPrint('DeepLinkService: 忽略重复链接 $uri');
-      return;
-    }
     _lastHandledUri = uri;
     _lastHandledTime = now;
 
@@ -265,7 +267,10 @@ class DeepLinkService {
   Future<void> _handleEmailLogin(BuildContext context, String url) async {
     debugPrint('DeepLinkService: 处理邮箱链接登录: $url');
     final result = await Navigator.of(context).push<bool>(
-      InteractionPageRoute(builder: (_) => WebViewLoginPage(initialUrl: url)),
+      InteractionPageRoute(
+        settings: const RouteSettings(arguments: ExternalStateRoute()),
+        builder: (_) => WebViewLoginPage(initialUrl: url),
+      ),
     );
     if (result == true) {
       onEmailLoginSuccess?.call();
@@ -276,8 +281,15 @@ class DeepLinkService {
   Future<void> _handleTopicBySlug(BuildContext context, String slug) async {
     try {
       debugPrint('DeepLinkService: 通过 slug 获取话题: $slug');
-      final service = DiscourseService();
-      final detail = await service.getTopicDetailBySlug(slug);
+      final service = ProviderScope.containerOf(
+        context,
+        listen: false,
+      ).read(discourseServiceProvider);
+      final detail = await LoadingDialog.run(
+        context,
+        () => service.getTopicDetailBySlug(slug),
+      );
+      if (detail == null) return;
 
       if (context.mounted) {
         Navigator.of(context).push(

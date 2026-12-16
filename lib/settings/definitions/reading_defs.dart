@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:common_ui/common_ui.dart';
 import 'package:app_icons/app_icons.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:m3e_ui/m3e_ui.dart';
 
 import '../../l10n/s.dart';
 import '../../pages/topic_detail_page/widgets/progress_gesture_action_meta.dart';
@@ -77,6 +78,41 @@ List<SettingsGroup> buildReadingGroups(BuildContext context) {
           onChanged: (ref, v) =>
               ref.read(preferencesProvider.notifier).setLongPressPreview(v),
         ),
+        CustomModel(
+          id: 'readLaterInFeed',
+          title: l10n.readLater_entry,
+          subtitle:
+              '${l10n.readLater_floatingButton} ${l10n.readLater_homeFeed}',
+          builder: (context, ref) => ListTile(
+            leading: Icon(
+              Symbols.book_ribbon_rounded,
+              color: context.emphasis.accent,
+            ),
+            title: Text(l10n.readLater_entry),
+            subtitle: Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: M3eButtonGroup<bool>(
+                scrollable: true,
+                selected: ref.watch(
+                  preferencesProvider.select((p) => p.readLaterInFeed),
+                ),
+                onSelected: ref
+                    .read(preferencesProvider.notifier)
+                    .setReadLaterInFeed,
+                items: [
+                  M3eButtonGroupItem(
+                    value: false,
+                    label: Text(l10n.readLater_floatingButton),
+                  ),
+                  M3eButtonGroupItem(
+                    value: true,
+                    label: Text(l10n.readLater_homeFeed),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
         SwitchModel(
           id: 'hideBarOnScroll',
           title: l10n.preferences_hideBarOnScroll,
@@ -105,6 +141,16 @@ List<SettingsGroup> buildReadingGroups(BuildContext context) {
           getValue: (ref) => ref.watch(preferencesProvider).expandRelatedLinks,
           onChanged: (ref, v) =>
               ref.read(preferencesProvider.notifier).setExpandRelatedLinks(v),
+        ),
+        SwitchModel(
+          id: 'autoPlayAnimatedSvg',
+          title: l10n.reading_autoPlayAnimatedSvg,
+          subtitle: l10n.reading_autoPlayAnimatedSvgDesc,
+          icon: Symbols.animation_rounded,
+          getValue: (ref) => ref.watch(preferencesProvider).autoPlayAnimatedSvg,
+          onChanged: (ref, v) => ref
+              .read(preferencesProvider.notifier)
+              .setAutoPlayAnimatedSvg(v),
         ),
         // 服务端未启用签名插件时隐藏该开关
         if (PreloadedDataService().signaturesEnabled)
@@ -223,12 +269,7 @@ List<SettingsGroup> buildReadingGroups(BuildContext context) {
             );
             return ListTile(
               enabled: enabled,
-              leading: Icon(
-                Symbols.swap_horiz_rounded,
-                color: enabled
-                    ? Theme.of(context).colorScheme.primary
-                    : Theme.of(context).disabledColor,
-              ),
+              leading: const Icon(Symbols.swap_horiz_rounded),
               title: Text(context.l10n.progressGesture_dragToLocate),
               subtitle: Text(context.l10n.progressGesture_dragToLocateDesc),
             );
@@ -247,12 +288,7 @@ List<SettingsGroup> buildReadingGroups(BuildContext context) {
             final meta = progressGestureActionMeta(context, current);
             return ListTile(
               enabled: enabled,
-              leading: Icon(
-                Symbols.swipe_up_rounded,
-                color: enabled
-                    ? Theme.of(context).colorScheme.primary
-                    : Theme.of(context).disabledColor,
-              ),
+              leading: const Icon(Symbols.swipe_up_rounded),
               title: Text(context.l10n.progressGesture_swipeUp),
               subtitle: Text(meta.label),
               trailing: const Icon(Symbols.chevron_right_rounded),
@@ -282,12 +318,7 @@ List<SettingsGroup> buildReadingGroups(BuildContext context) {
             );
             return ListTile(
               enabled: enabled,
-              leading: Icon(
-                Symbols.fingerprint_rounded,
-                color: enabled
-                    ? Theme.of(context).colorScheme.primary
-                    : Theme.of(context).disabledColor,
-              ),
+              leading: const Icon(Symbols.fingerprint_rounded),
               title: Text(context.l10n.progressGesture_longPressMenu),
               subtitle: Text(
                 '${items.length}/$kProgressGestureMenuMax · '
@@ -335,6 +366,7 @@ List<SettingsGroup> buildReadingGroups(BuildContext context) {
               title: Text(l.nested_lineStyle),
               subtitle: Text(switch (currentStyle) {
                 NestedLineStyle.auto => l.nested_lineStyleAuto,
+                NestedLineStyle.timeline => l.nested_lineStyleTimeline,
                 NestedLineStyle.lLine => l.nested_lineStyleL,
                 NestedLineStyle.straight => l.nested_lineStyleStraight,
               }),
@@ -354,10 +386,28 @@ void _showLineStylePicker(
   NestedLineStyle current,
 ) {
   final l10n = context.l10n;
+  final theme = Theme.of(context);
   final options = [
-    (NestedLineStyle.auto, l10n.nested_lineStyleAuto),
-    (NestedLineStyle.lLine, l10n.nested_lineStyleL),
-    (NestedLineStyle.straight, l10n.nested_lineStyleStraight),
+    (
+      NestedLineStyle.auto,
+      l10n.nested_lineStyleAuto,
+      l10n.nested_lineStyleAutoDesc,
+    ),
+    (
+      NestedLineStyle.timeline,
+      l10n.nested_lineStyleTimeline,
+      l10n.nested_lineStyleTimelineDesc,
+    ),
+    (
+      NestedLineStyle.lLine,
+      l10n.nested_lineStyleL,
+      l10n.nested_lineStyleLDesc,
+    ),
+    (
+      NestedLineStyle.straight,
+      l10n.nested_lineStyleStraight,
+      l10n.nested_lineStyleStraightDesc,
+    ),
   ];
 
   showInteractionDialog<NestedLineStyle>(
@@ -365,22 +415,39 @@ void _showLineStylePicker(
     builder: (context) => SimpleDialog(
       title: Text(l10n.nested_lineStyle),
       children: [
-        for (final (style, label) in options)
+        for (final (style, label, desc) in options)
           SimpleDialogOption(
             onPressed: () => Navigator.pop(context, style),
             child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Icon(
-                  style == current
-                      ? Symbols.radio_button_checked_rounded
-                      : Symbols.radio_button_unchecked_rounded,
-                  color: style == current
-                      ? Theme.of(context).colorScheme.primary
-                      : null,
-                  size: 20,
+                Padding(
+                  padding: const EdgeInsets.only(top: 2),
+                  child: Icon(
+                    style == current
+                        ? Symbols.radio_button_checked_rounded
+                        : Symbols.radio_button_unchecked_rounded,
+                    color: style == current ? context.emphasis.selected : null,
+                    size: 20,
+                  ),
                 ),
                 const SizedBox(width: 12),
-                Text(label),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(label, style: theme.textTheme.bodyMedium),
+                      const SizedBox(height: 2),
+                      Text(
+                        desc,
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: theme.colorScheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
               ],
             ),
           ),

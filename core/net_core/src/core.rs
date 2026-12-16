@@ -27,6 +27,7 @@ pub struct Core {
     serve_task: parking_lot::Mutex<Option<tokio::task::JoinHandle<()>>>,
     templates: Arc<FingerprintTemplates>,
     config: NetConfig,
+    ipv6_route: Arc<crate::ipv6_probe::Ipv6Route>,
 }
 
 impl Core {
@@ -63,7 +64,7 @@ impl Core {
                 DnsResolver::shared_with_policy(
                     server,
                     config.doh_server_ech.as_deref(),
-                    config.prefer_ipv6,
+                    config.effective_ip_preference(),
                     config.upstream_proxy.clone(),
                     config.system_proxy.clone(),
                     config.ech_dns_policy.clone(),
@@ -73,13 +74,17 @@ impl Core {
             _ => None,
         };
 
-        let connector = Arc::new(EgressConnector::new(
-            dns,
-            config.upstream_proxy.clone(),
-            config.system_proxy.clone(),
-            config.server_ip.as_deref(),
-            Duration::from_secs(config.timeout_secs),
-        ));
+        let ipv6_route = dns.as_ref().map(|r| r.ipv6.clone()).unwrap_or_default();
+        let connector = Arc::new(
+            EgressConnector::new(
+                dns,
+                config.upstream_proxy.clone(),
+                config.system_proxy.clone(),
+                config.server_ip.as_deref(),
+                Duration::from_secs(config.timeout_secs),
+            )
+            .with_ip_policy(config.effective_ip_preference(), ipv6_route.clone()),
+        );
         let namespace = serde_json::to_string(&(
             config.enable_doh,
             &config.doh_server,
@@ -107,7 +112,8 @@ impl Core {
         let client = Arc::new(
             HttpEgressClient::new(connector.clone(), Some(templates.clone()))
                 .with_sessions(sessions)
-                .with_http3_cache(config.http3_cache_path.as_deref(), &namespace),
+                .with_http3_cache(config.http3_cache_path.as_deref(), &namespace)
+                .with_allow_uncalibrated_http3(config.allow_uncalibrated_http3),
         );
         let dns = connector.dns().cloned();
 
@@ -141,15 +147,63 @@ impl Core {
             serve_task: parking_lot::Mutex::new(Some(serve_task)),
             templates,
             config,
+            ipv6_route,
         }))
+    }
+
+    pub(crate) fn ipv6_available(&self) -> bool {
+        self.ipv6_route.available()
     }
 
     pub fn client(&self) -> Arc<HttpEgressClient> {
         self.client.clone()
     }
 
+    /// 每次插件请求使用独立客户端，不复用论坛会话、连接池或 Alt-Svc。
+    pub fn pinned_client(
+        &self,
+        ips: Vec<std::net::IpAddr>,
+        proxy_resolves_host: bool,
+    ) -> Arc<HttpEgressClient> {
+        let connector = EgressConnector::new(
+            None,
+            self.config.upstream_proxy.clone(),
+            self.config.system_proxy.clone(),
+            None,
+            Duration::from_secs(self.config.timeout_secs),
+        )
+        .with_ip_policy(
+            self.config.effective_ip_preference(),
+            self.ipv6_route.clone(),
+        )
+        .with_pins(ips)
+        .with_proxy_resolution(proxy_resolves_host);
+        Arc::new(HttpEgressClient::new(Arc::new(connector), None))
+    }
+
     pub fn port(&self) -> Option<u16> {
         self.listener.port()
+    }
+
+    /// 判断当前运行中的核心配置是否与请求配置等价（`bind_port` 为 0 或等于当前端口视为一致）。
+    pub fn matches_config(&self, requested: &NetConfig) -> bool {
+        if requested.bind_port != 0 && self.port() != Some(requested.bind_port) {
+            return false;
+        }
+        let mut current = self.config.clone();
+        current.bind_port = requested.bind_port;
+        current == *requested
+    }
+
+    /// 通知监听停止（非阻塞）。
+    pub fn signal_stop_listener(&self) {
+        self.listener.stop();
+    }
+
+    /// 等待本地监听 socket 已 `drop(listener)` 释放，供同端口重绑安全等待。
+    pub async fn wait_listener_released(&self) {
+        let mut rx = self.listener.subscribe_socket_released();
+        let _ = rx.wait_for(|released| *released).await;
     }
 
     /// 停止本地监听并等端口释放。客户端不受影响：在途请求照常走完，
@@ -159,21 +213,45 @@ impl Core {
         let task = self.serve_task.lock().take();
         if let Some(task) = task {
             let _ = task.await;
+        } else {
+            self.wait_listener_released().await;
         }
     }
 
-    pub async fn reset_connections(&self) {
-        self.client.reset_connections().await;
-        if let Some(dns) = &self.dns {
-            dns.reset_connections().await;
-        }
+    /// 同步完成连接池、H3 槽、活跃隧道、全部存活/LRU DoH 解析器传输状态与 PAC 缓存的逻辑失效；
+    /// 已摘下的旧连接与旧 QUIC endpoint 在后台异步关闭，不阻塞控制 FFI 线程。
+    pub fn reset_connections_sync(&self, clear_route_history: bool) {
+        self.client.reset_connections_sync(clear_route_history);
+        self.listener.close_all_connections();
+        DnsResolver::reset_shared_connections_sync(clear_route_history, self.dns.as_ref());
         system_proxy::clear_pac_cache();
+    }
+
+    pub async fn reset_connections(&self) {
+        self.reset_connections_with_options(false).await;
+    }
+
+    pub async fn reset_connections_with_options(&self, clear_route_history: bool) {
+        self.client
+            .reset_connections_with_options(clear_route_history)
+            .await;
+        self.listener.close_all_connections();
+        DnsResolver::reset_shared_connections_with_options(clear_route_history, self.dns.as_ref())
+            .await;
+        system_proxy::clear_pac_cache();
+    }
+
+    /// 仅驱逐指定站点的池化连接，并主动关闭该站点活跃的 WebView CONNECT 隧道，
+    /// 不关闭 QUIC 端点、不中断 Core 侧在途请求。
+    pub fn reset_connections_for_host(&self, host: &str) {
+        self.client.reset_connections_for_host(host);
+        self.listener.close_connections_for_host(host);
     }
 
     /// 诊断宿主读取当前实例的校准结果；正式构建不暴露原始采样。
     #[cfg(debug_assertions)]
     pub fn diagnostic_h3_profile(&self) -> serde_json::Value {
-        let Some(reference) = self.templates.captured_snapshot() else {
+        let Some(reference) = self.templates.prepared_captured_snapshot() else {
             return serde_json::Value::Null;
         };
         let Some((_, profile)) = self.templates.h3.snapshot(reference.user_agent.as_deref()) else {
@@ -191,7 +269,7 @@ impl Core {
 
     /// 宿主用于判断「dio 现在能不能按浏览器指纹出站」以及是否需要重新采样。
     pub fn status_json(&self) -> String {
-        let template = self.templates.snapshot();
+        let template = self.templates.prepared_snapshot();
         serde_json::json!({
             "running": true,
             "established_connections": self.client.established_connections(),
@@ -200,14 +278,16 @@ impl Core {
                 "http3": self.client.pooled_http3_connections(),
                 "http1_idle": self.client.pooled_connections().1,
             },
+            "active_webview_tunnels": self.listener.active_tunnel_count(),
             "port": self.port(),
             "template_ready": template.as_ref().is_some_and(|template| template.source.id().is_none() && template.is_calibrated()),
             "template_diagnostics": serde_json::from_str::<serde_json::Value>(&self.templates.status_json()).unwrap_or_default(),
             "template_source": template.as_ref().map(|template| template.source.name()),
             "template_mode": if self.config.fingerprint_preset.is_some() { "preset" } else { "auto" },
             "template_preset": template.as_ref().and_then(|template| template.source.id()),
-            "user_agent": template.and_then(|template| template.user_agent),
+            "user_agent": template.as_ref().and_then(|template| template.user_agent.clone()),
             "webview_mitm": self.config.webview_mitm,
+            "allow_uncalibrated_http3": self.config.allow_uncalibrated_http3,
             "doh": self.config.enable_doh,
             "system_proxy": self.config.system_proxy.is_some() || system_proxy::configured(),
         })

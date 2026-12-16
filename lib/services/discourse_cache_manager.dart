@@ -46,20 +46,35 @@ bool _isAvifUrl(String url) {
 ///   绕 Skia multi_frame_codec 的 #85831 bug)
 /// - 其他静态格式 → BlobImageProvider(content bucket,零 sqlite 寻址)
 ///
-/// Flutter 静态解码路径可在外层包 `ResizeImage(policy: fit)` 限制尺寸。
-/// 原生动图不消费 Flutter 的 decode 回调；AVIF 使用自身的尺寸上限。
+/// 正文图通过 [resizeContentImage] 限制解码尺寸，AVIF 使用自身的尺寸上限。
+/// [decodeAfter] 只推迟新下载或磁盘命中的字节进入解码器，下载和已解码缓存照常使用。
 ImageProvider discourseImageProvider(
   String url, {
   double scale = 1.0,
   String bucket = BlobImageCache.contentBucket,
   DownloadPriority priority = DownloadPriority.normal,
+  Future<void>? decodeAfter,
 }) {
   if (_isAvifUrl(url)) {
-    return AvifImageProvider(url, scale: scale, bucket: bucket);
+    return AvifImageProvider(
+      url,
+      scale: scale,
+      bucket: bucket,
+      decodeAfter: decodeAfter,
+      priority: priority,
+    );
   }
   if (isNativeAnimatedUrl(url)) {
     return NativeAnimatedImageProvider.fromBytesProvider(
-      loader: () => BlobImageCache.fetch(bucket, url, priority: priority),
+      loader: () async {
+        final bytes = await BlobImageCache.fetch(
+          bucket,
+          url,
+          priority: priority,
+        );
+        if (decodeAfter != null) await decodeAfter;
+        return bytes;
+      },
       tag: url,
       scale: scale,
     );
@@ -69,6 +84,25 @@ ImageProvider discourseImageProvider(
     bucket: bucket,
     scale: scale,
     priority: priority,
+    decodeAfter: decodeAfter,
+  );
+}
+
+/// 正文及缩略图按物理像素等比缩小。原生动图包自行解码，不消费
+/// ResizeImage 的回调，传入边界让它仅在确认内容静态后应用。
+ImageProvider resizeContentImage(
+  ImageProvider image, {
+  required int width,
+  required int height,
+}) {
+  if (image is NativeAnimatedImageProvider) {
+    return image.fitStaticImage(width: width, height: height);
+  }
+  return ResizeImage(
+    image,
+    width: width,
+    height: height,
+    policy: ResizeImagePolicy.fit,
   );
 }
 

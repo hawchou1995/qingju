@@ -2,6 +2,7 @@ import 'package:dio/dio.dart';
 
 import '../../constants.dart';
 import 'deadline_dio.dart';
+import 'request_coalescer.dart';
 import 'adapters/platform_adapter.dart';
 import 'cookie/app_cookie_manager.dart';
 import 'cookie/cookie_jar_service.dart';
@@ -22,9 +23,16 @@ import 'recovery/session_heal_policy.dart';
 
 /// 统一封装的 Dio 工厂
 class DiscourseDio {
+  static const Duration _defaultConnectTimeout = Duration(seconds: 30);
+  static const Duration _defaultReceiveTimeout = Duration(seconds: 30);
+
+  /// 启用瞬态重试的普通有限读取单次建连与等响应头上限：明显短于 30s 总预算，
+  /// 避免首次命中黑洞连接时直接耗光 callTimeout，同时保留高于 H2 12s 保活探测窗口的余量。
+  static const Duration _retryableReadAttemptTimeout = Duration(seconds: 15);
+
   static Dio create({
-    Duration connectTimeout = const Duration(seconds: 30),
-    Duration receiveTimeout = const Duration(seconds: 30),
+    Duration? connectTimeout,
+    Duration? receiveTimeout,
     // 普通有限读取的产品预算；不是 OkHttp 默认值。流式/写操作需要显式配置。
     Duration? callTimeout = const Duration(seconds: 30),
     Map<String, dynamic>? defaultHeaders,
@@ -37,12 +45,13 @@ class DiscourseDio {
     bool enableCfChallenge = true,
     bool enableCookies = true,
     bool enableNetworkLog = true,
+    bool enableCoalescing = true,
   }) {
     final dio = DeadlineDio(
       BaseOptions(
         baseUrl: baseUrl ?? AppConstants.baseUrl,
-        connectTimeout: connectTimeout,
-        receiveTimeout: receiveTimeout,
+        connectTimeout: connectTimeout ?? _defaultConnectTimeout,
+        receiveTimeout: receiveTimeout ?? _defaultReceiveTimeout,
         headers: defaultHeaders,
         // 禁用自动重定向，手动处理以确保重定向时使用正确的 cookie
         followRedirects: false,
@@ -51,6 +60,13 @@ class DiscourseDio {
             status != null && status >= 200 && status < 400,
       ),
       callTimeout,
+      enableCoalescing ? RequestCoalescer() : null,
+      enableRetry && connectTimeout == null
+          ? _retryableReadAttemptTimeout
+          : null,
+      enableRetry && receiveTimeout == null
+          ? _retryableReadAttemptTimeout
+          : null,
     );
 
     // 大响应(>50KB)的 JSON 解码移入 isolate:话题列表/详情等大 JSON

@@ -8,10 +8,36 @@ class RecentNotificationsNotifier extends AsyncNotifier<List<DiscourseNotificati
 
   @override
   Future<List<DiscourseNotification>> build() async {
+    // 响应已解析的账号身份（id + username）：
+    // - 登出态（AsyncData(null)）返回空且不发匿名请求；
+    // - 登出态开始刷新登录或切换账号时，等待新用户身份就绪后自动重建拉取新账号通知；
+    // - 同账号未读数/头像等非身份字段变化不触发多余重建。
+    ({int id, String username})? identity;
+    try {
+      identity = await ref.watch(
+        currentUserProvider.selectAsync(
+          (user) => user == null ? null : (id: user.id, username: user.username),
+        ),
+      );
+    } catch (_) {
+      final fallback = ref.read(currentUserProvider).value;
+      identity = fallback == null
+          ? null
+          : (id: fallback.id, username: fallback.username);
+    }
+    if (!ref.mounted || identity == null) {
+      return const <DiscourseNotification>[];
+    }
+
     final service = ref.read(discourseServiceProvider);
     final silent = _reloadSilently;
     _reloadSilently = false;
-    final response = await service.getRecentNotifications(silent: silent);
+    final response = await service.getRecentNotifications(
+      silent: silent,
+      // 仅首次加载允许合并，已读写入后的静默重载不搭车旧快照
+      allowCoalescing: !silent,
+    );
+    if (!ref.mounted) return const <DiscourseNotification>[];
     return response.notifications;
   }
 
@@ -157,16 +183,22 @@ class CategorizedNotificationsNotifier
   final NotificationPanelTab tab;
   Set<int> _typeIds = const {};
   List<String> _typeNames = const [];
+  bool _reloadingAfterMutation = false;
 
   @override
   Future<List<DiscourseNotification>> build() async {
+    final reloading = _reloadingAfterMutation;
+    _reloadingAfterMutation = false;
     final siteTypes = await ref.watch(siteNotificationTypesProvider.future);
     _typeNames = tab.typeNames(siteTypes) ?? const [];
     _typeIds = {for (final name in _typeNames) ?siteTypes[name]};
     if (_typeNames.isEmpty) return const [];
     final response = await ref
         .read(discourseServiceProvider)
-        .getRecentNotifications(types: _typeNames);
+        .getRecentNotifications(
+          types: _typeNames,
+          allowCoalescing: !reloading,
+        );
     return response.notifications;
   }
 
@@ -201,6 +233,7 @@ class CategorizedNotificationsNotifier
   void markAllLocalRead() {
     if (state.isLoading) {
       // 旧请求可能返回标记前的快照；分类重查为 silent，不推进已看位置。
+      _reloadingAfterMutation = true;
       ref.invalidateSelf(asReload: true);
       return;
     }

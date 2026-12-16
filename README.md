@@ -1,6 +1,6 @@
 # 青橘
 
-基于 [FluxDO](https://github.com/Lingyan000/fluxdo) 二次开发的 **qingju.me 专用第三方论坛客户端**，使用 Flutter，沿用 Material 3 布局与原有论坛交互。与青橘社区官方无直接关联。
+青橘社区（qingju.me）**官方客户端**，基于 [FluxDO](https://github.com/Lingyan000/fluxdo) 二次开发，使用 Flutter，沿用 Material 3 布局与原有论坛交互。
 
 ## 适配范围
 
@@ -25,20 +25,27 @@
 - 工作流：`.github/workflows/qingju-build.yml`
 - 分支：`qingju`；上游远端：`upstream`。
 
-固定使用 `.fvmrc` 中的 Flutter 3.44.8，先递归初始化子模块：
+项目工具链由 `mise.toml` 统一管理（Flutter 3.50.2、Rust 1.96.0、JDK 21）。推荐使用 mise：
 
 ```sh
-git submodule update --init --recursive
-dart tool/project_prep.dart app
-dart tool/flutterw.dart run -d windows
+mise install
+mise init
+mise dev windows
 ```
 
-Android 需要 Android SDK/JDK 17，原生代理需要 Rust、CMake（Windows 还需 NASM）。Apple 构建在 macOS 上进行；Linux CI 使用 Arch/WPE 依赖链。不要跳过项目预处理，它负责本地化代码与证书资源。
+不安装 mise 时，可直接用 Dart 入口完成初始化（含子模块、依赖、l10n 与代理证书）并运行：
+
+```sh
+dart tool/init_workspace.dart
+dart tool/cli.dart dev windows
+```
+
+Android 需要 Android SDK/JDK 21，原生核心需要 Rust、CMake（Windows 还需 NASM）。Apple 构建在 macOS 上进行；Linux CI 使用 Arch/WPE 依赖链。不要跳过项目预处理，它负责本地化代码与证书资源。
 
 针对性测试：
 
 ```sh
-dart tool/flutterw.dart test test/services/qingju_site_boundary_test.dart
+dart tool/cli.dart test test/services/qingju_site_boundary_test.dart
 ```
 
 ## 许可证与上游归属

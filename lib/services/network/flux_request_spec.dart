@@ -72,6 +72,12 @@ class FluxRequestKeys {
   /// 绕过并发/速率调度器(框架内部请求,避免与调用方争抢槽位造成死锁)。
   static const String skipScheduler = 'skipScheduler';
 
+  /// 允许在途 GET 请求单飞合并（Opt-In，默认关闭）。
+  ///
+  /// 仅用于初始化加载、静态元数据等多入口并发读接口；MessageBus 推送刷新、
+  /// 手动下拉刷新和强实时拉取不开启，避免搭车到更早时间点的服务端快照。
+  static const String allowCoalescing = 'allowCoalescing';
+
   /// 关闭自动恢复(限流等待、瞬态重试)。
   ///
   /// 用于自己管调度的链路:长轮询要拿原始 429 读 Retry-After 自行退避;
@@ -89,6 +95,15 @@ class FluxRequestKeys {
 
   /// CF 重放绕过调度器的"验证期冻结"与浏览器信任门。
   static const String skipCfBlock = 'skipCfBlock';
+
+  /// 绕过当前连接池里可能已劣化的旧连接新建连接（无具体连接 ID 时的超时/连接故障重放用）。
+  static const String preferFreshConnection = 'preferFreshConnection';
+
+  /// 重放时需要避开的失败连接 ID（若池中已被其他请求替换为新连接则直接复用，不再重复建连）。
+  static const String avoidConnectionId = 'avoidConnectionId';
+
+  /// 当次尝试收到响应头后由适配器写入的底层连接 ID（每次新尝试前清空，防止跨次继承）。
+  static const String attemptConnectionId = '_attemptConnectionId';
 }
 
 /// 调度优先级取值。
@@ -145,6 +160,8 @@ extension type const FluxRequestSpec(Map<String, dynamic> _extra) {
 
   bool get skipScheduler => _extra[FluxRequestKeys.skipScheduler] == true;
 
+  bool get allowCoalescing => _extra[FluxRequestKeys.allowCoalescing] == true;
+
   /// 是否关闭自动恢复。
   ///
   /// 静默请求默认也关闭:长轮询/心跳这类链路自己管退避,拿到原始错误比
@@ -158,6 +175,20 @@ extension type const FluxRequestSpec(Map<String, dynamic> _extra) {
   bool get skipCfChallenge => _extra[FluxRequestKeys.skipCfChallenge] == true;
 
   bool get skipCfBlock => _extra[FluxRequestKeys.skipCfBlock] == true;
+
+  bool get preferFreshConnection =>
+      _extra[FluxRequestKeys.preferFreshConnection] == true;
+
+  int? get avoidConnectionId {
+    final value = _extra[FluxRequestKeys.avoidConnectionId];
+    return value is int && value > 0 ? value : null;
+  }
+
+  /// 当次尝试收到响应头后记录的底层连接 ID，供 Dio 流超时等缺少底层错误对象的路径回溯。
+  int? get attemptConnectionId {
+    final value = _extra[FluxRequestKeys.attemptConnectionId];
+    return value is int && value > 0 ? value : null;
+  }
 }
 
 /// 让拦截器与调用方都能写 `options.spec.isSilent`。

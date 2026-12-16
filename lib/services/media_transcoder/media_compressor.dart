@@ -4,7 +4,29 @@ library;
 import 'dart:io';
 import 'dart:math' as math;
 
+import 'package:flutter/services.dart' show PlatformException;
+
+import '../../l10n/s.dart';
 import 'media_transcoder.dart';
+
+int _nextOutputNonce = 0;
+
+String _allocateUniqueOutputPath({
+  required String outputDir,
+  required String taskId,
+  required int attempt,
+  required bool audioOnly,
+}) {
+  final ext = audioOnly ? 'm4a' : 'mp4';
+  while (true) {
+    final nonce = ++_nextOutputNonce;
+    final candidate =
+        '$outputDir${Platform.pathSeparator}compress_${taskId}_n${nonce}_${DateTime.now().microsecondsSinceEpoch}_$attempt.$ext';
+    if (!File(candidate).existsSync()) {
+      return candidate;
+    }
+  }
+}
 
 /// 为封装开销留余量，小上限按比例保留，避免预算变负。
 int mediaTargetBytes(int maxBytes) {
@@ -18,8 +40,13 @@ int mediaTargetBytes(int maxBytes) {
 /// 录屏优先分辨率并限制帧率，体积优先使用HEVC（失败回退H.264）。
 enum MediaCompressionMode { compatible, screen, efficient }
 
-/// 取消意图贯穿准备、探测及重试间隙，不只取消当前原生编码器。
+/// 取消意图贯穿准备、探测及重试间隙，不只取消当前原生编码器；同时携带全局唯一
+/// [taskId] 供进度轮询与取消精确匹配本任务。
 class MediaCompressionCancellation {
+  MediaCompressionCancellation({String? taskId})
+    : taskId = taskId ?? MediaTranscoder.nextTaskId();
+
+  final String taskId;
   bool cancelled = false;
   void cancel() => cancelled = true;
 }
@@ -50,10 +77,14 @@ Future<CompressResult> compressMediaToFit(
   required String outputDir,
   required int maxBytes,
   MediaCompressionCancellation? cancellation,
+  String? taskId,
   bool voice = false,
+  bool forceTranscode = false,
   MediaCompressionMode mode = MediaCompressionMode.compatible,
   void Function(String status)? onStatus,
 }) async {
+  final resolvedTaskId =
+      taskId ?? cancellation?.taskId ?? MediaTranscoder.nextTaskId();
   try {
     if (cancellation?.cancelled == true) {
       return const CompressResult.cancelled();
@@ -71,18 +102,22 @@ Future<CompressResult> compressMediaToFit(
     if (info == null) {
       return const CompressResult.failed('无法读取媒体信息(文件可能损坏)');
     }
+    if (forceTranscode && !isAudio && !info.hasVideo) {
+      return CompressResult.failed(S.current.livePhoto_missingVideo);
+    }
     // 纯音频文件走音频档(即使调用方按扩展名误判也纠正)
     final audioOnly = isAudio || !info.hasVideo;
-    final stamp = DateTime.now().millisecondsSinceEpoch;
 
     final sourceBytes = await File(inputPath).length();
-    if (sourceBytes > 0 && sourceBytes < maxBytes) {
+    if (!forceTranscode && sourceBytes > 0 && sourceBytes < maxBytes) {
       return CompressResult.ok(inputPath);
     }
     if (info.duration <= Duration.zero) {
       return const CompressResult.failed('媒体时长无效');
     }
-    final target = mediaTargetBytes(maxBytes);
+    final target = forceTranscode
+        ? math.min(mediaTargetBytes(maxBytes), sourceBytes * 2)
+        : mediaTargetBytes(maxBytes);
     var totalBitrate = (target * 8 / (info.duration.inMilliseconds / 1000))
         .floor();
     final minimum = audioOnly ? (voice ? 12000 : 32000) : 56000;
@@ -118,9 +153,14 @@ Future<CompressResult> compressMediaToFit(
       final height = sourceHeight == null || sourceHeight < 2
           ? null
           : (math.min(desiredHeight, sourceHeight) ~/ 2) * 2;
-      final out =
-          '$outputDir${Platform.pathSeparator}compress_${stamp}_$attempt.${audioOnly ? 'm4a' : 'mp4'}';
+      final out = _allocateUniqueOutputPath(
+        outputDir: outputDir,
+        taskId: resolvedTaskId,
+        attempt: attempt,
+        audioOnly: audioOnly,
+      );
       final spec = TranscodeSpec(
+        taskId: resolvedTaskId,
         input: inputPath,
         output: out,
         audioOnly: audioOnly,
@@ -146,8 +186,11 @@ Future<CompressResult> compressMediaToFit(
             : null,
       );
       onStatus?.call('压缩媒体（${attempt + 1}/3）…');
+      var ownsOutput = false;
       try {
-        if (!await transcoder.transcode(spec)) {
+        final transcodeOk = await transcoder.transcode(spec);
+        ownsOutput = true;
+        if (!transcodeOk) {
           await _deleteOutput(out);
           return const CompressResult.cancelled();
         }
@@ -176,7 +219,7 @@ Future<CompressResult> compressMediaToFit(
           await _deleteOutput(out);
           return const CompressResult.failed('压缩产物无效或时长异常，已停止上传');
         }
-        if (size < maxBytes && size < sourceBytes) {
+        if (size < maxBytes && (forceTranscode || size < sourceBytes)) {
           onStatus?.call('压缩完成 ${(size / 1048576).toStringAsFixed(1)} MiB');
           return CompressResult.ok(out);
         }
@@ -187,9 +230,16 @@ Future<CompressResult> compressMediaToFit(
         if (totalBitrate < minimum) break;
       } catch (error) {
         lastError = error;
-        await _deleteOutput(out);
+        // 仅在本次调用已实际取得输出所有权或非前置拒绝错误(BUSY/ARGS)时清理本轮专属路径
+        final rejectedBeforeWrite =
+            !ownsOutput &&
+            error is PlatformException &&
+            (error.code == 'BUSY' || error.code == 'ARGS');
+        if (!rejectedBeforeWrite) {
+          await _deleteOutput(out);
+        }
         // HEVC不被硬件支持时只退一次兼容编码；不重复相同失败。
-        if (useHevc && !audioOnly) {
+        if (useHevc && !audioOnly && !rejectedBeforeWrite) {
           useHevc = false;
           continue;
         }

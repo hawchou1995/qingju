@@ -3,8 +3,9 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 
+import 'tool_workspace.dart';
+
 void main() {
-  final projectRoot = Directory.current;
   final flutterPackage =
       ((jsonDecode(File('.dart_tool/package_config.json').readAsStringSync())
                   as Map)['packages']
@@ -25,7 +26,7 @@ void main() {
   late Map<String, String> environment;
   late Directory probeWorkspace;
   late File probeExecutable;
-  String? hostLibclang;
+  late File probeLibrary;
   final executableSuffix = Platform.isWindows ? '.exe' : '';
   final ndkHost = Platform.isWindows
       ? 'windows-x86_64'
@@ -66,20 +67,27 @@ void main(List<String> args) {
       probeExecutable.path,
     ]);
     expect(compile.exitCode, 0, reason: '${compile.stdout}\n${compile.stderr}');
-    final doctor = await Process.run(
-      dartExecutable,
-      [
-        'tool/project_tasks.dart',
-        'native:doctor',
-        '--target-platform=android-arm64',
-      ],
-      workingDirectory: projectRoot.path,
-      stdoutEncoding: utf8,
-      stderrEncoding: utf8,
-    );
-    hostLibclang = RegExp(r'\[OK\] libclang（(.+)）')
-        .firstMatch(doctor.stdout as String)
-        ?.group(1);
+    // 只验证动态库加载与所需符号，不把机器上的 LLVM 版本和卸载行为引入测试。
+    // Rust 是仓库工具链已有依赖；生成无外部依赖的最小动态库供真实 FFI 探测。
+    final librarySource = File('${probeWorkspace.path}/probe.rs')
+      ..writeAsStringSync('''
+#[unsafe(no_mangle)]
+pub extern "C" fn clang_createIndex() {}
+#[unsafe(no_mangle)]
+pub extern "C" fn clang_disposeIndex() {}
+#[unsafe(no_mangle)]
+pub extern "C" fn clang_parseTranslationUnit2() {}
+''');
+    final libraryName = Platform.isWindows
+        ? 'libclang.dll'
+        : Platform.isMacOS ? 'libclang.dylib' : 'libclang.so';
+    probeLibrary = File('${probeWorkspace.path}/$libraryName');
+    final libraryCompile = await Process.run('rustc', [
+      '--edition=2024', '--crate-type=cdylib', librarySource.path,
+      '-o', probeLibrary.path,
+    ]);
+    expect(libraryCompile.exitCode, 0,
+        reason: '${libraryCompile.stdout}\n${libraryCompile.stderr}');
   });
 
   tearDownAll(() async {
@@ -97,10 +105,10 @@ void main(List<String> args) {
     workspace = await Directory.systemTemp.createTemp(
       'fluxdo_android_prep_test_',
     );
+    copyToolScripts(workspace);
     for (final path in [
-      'tool',
       'android',
-      'core/net_core',
+      'core',
       'bin',
       'sdk/cmake/3.22.1/bin',
     ]) {
@@ -108,10 +116,6 @@ void main(List<String> args) {
     }
     ndk = Directory('${workspace.path}/sdk/ndk/28.2.13676358')
       ..createSync(recursive: true);
-    for (final name in ['project_tasks.dart', '_workspace_cli.dart']) {
-      File('${projectRoot.path}/tool/$name')
-          .copySync('${workspace.path}/tool/$name');
-    }
     File('${workspace.path}/tool/project_prep.dart')
         .writeAsStringSync('void main() {}');
     File('${workspace.path}/android/local.properties').writeAsStringSync(
@@ -131,14 +135,14 @@ void main(List<String> args) {
     jsonEncode({'args': args, 'environment': Platform.environment}) + '\n',
     mode: FileMode.append,
   );
-  final output = File('target/aarch64-linux-android/release/libfluxdo_net.so');
+  final output = File('target/aarch64-linux-android/release/libfluxdo_core.so');
   output.parent.createSync(recursive: true);
   output.writeAsStringSync('test native library');
 }
 ''');
     await writeLauncher(
       '${workspace.path}/bin/${Platform.isWindows ? 'cargo.cmd' : 'cargo'}',
-      Platform.isWindows ? '@"%FLUXDO_TEST_DART%" "%~dp0cargo.dart" %*\r\n' : '#!/bin/sh\nexec "\$FLUXDO_TEST_DART" "\$(dirname "\$0")/cargo.dart" "\$@"\n',
+      Platform.isWindows ? '@"%FLUXDO_TEST_DART%" "%~dp0cargo.dart" %*\r\n' : '#!/bin/sh\nexec "\$FLUXDO_TEST_DART" "\${0%/*}/cargo.dart" "\$@"\n',
     );
     final cmakeBin = '${workspace.path}/sdk/cmake/3.22.1/bin';
     for (final tool in ['cmake', 'ninja']) {
@@ -164,14 +168,18 @@ void main(List<String> args) {
     final pathKey = environment.keys.firstWhere(
       (key) => key.toUpperCase() == 'PATH',
     );
-    environment[pathKey] =
-        '${workspace.path}/bin${Platform.isWindows ? ';' : ':'}${environment[pathKey]}';
+    // 不继承宿主 PATH，避免预装 Ninja/CMake 抢在模拟 SDK 工具之前被找到。
+    // Windows 仍需系统 cmd.exe 执行 cargo.cmd，Dart 本身使用绝对路径。
+    environment[pathKey] = [
+      '${workspace.path}/bin',
+      if (Platform.isWindows) '${Platform.environment['SystemRoot']}\\System32',
+    ].join(Platform.isWindows ? ';' : ':');
     environment.addAll({
       'ANDROID_NDK_HOME': '',
       'ANDROID_NDK_ROOT': '',
       'CMAKE_GENERATOR': '',
       'CMAKE': '$cmakeBin/cmake$executableSuffix',
-      'LIBCLANG_PATH': hostLibclang ?? '${workspace.path}/missing-libclang',
+      'LIBCLANG_PATH': probeLibrary.path,
       'FLUXDO_TEST_DART': dartExecutable,
       'FLUXDO_TEST_CALLS': callsFile.path,
       'FLUXDO_TEST_PROBES': '${workspace.path}/probes.txt',
@@ -200,10 +208,6 @@ void main(List<String> args) {
   );
 
   test('passes the discovered NDK and SDK build tools to Cargo, then reuses the core', () async {
-    if (hostLibclang == null) {
-      markTestSkipped('成功构建分支需要宿主机安装 libclang');
-      return;
-    }
     final first = await prepare();
     expect(first.exitCode, 0, reason: '${first.stdout}\n${first.stderr}');
     final call = jsonDecode(callsFile.readAsLinesSync().single) as Map;
@@ -228,13 +232,15 @@ void main(List<String> args) {
     if (Platform.isWindows) {
       expect(cargoEnvironment['CMAKE_GENERATOR'], 'Ninja');
     }
-    expect((call['args'] as List).take(8).toList(), [
+    expect((call['args'] as List).take(10).toList(), [
       'ndk',
       '-t',
       'arm64-v8a',
       '--platform',
       '28',
       'build',
+      '-p',
+      'fluxdo_core',
       '--release',
       '--lib',
     ]);
@@ -267,7 +273,7 @@ void main(List<String> args) {
     }
     expect(
       File(
-        '${workspace.path}/android/app/src/main/jniLibs/arm64-v8a/libfluxdo_net.so',
+        '${workspace.path}/android/app/src/main/jniLibs/arm64-v8a/libfluxdo_core.so',
       ).readAsStringSync(),
       'test native library',
     );
@@ -281,14 +287,10 @@ void main(List<String> args) {
     expect(second.exitCode, 0, reason: '${second.stdout}\n${second.stderr}');
     expect(callsFile.readAsLinesSync(), hasLength(1));
     expect(probes.readAsStringSync(), initialProbes);
-    expect(second.stdout, contains('Android 网络核心产物已是最新状态'));
+    expect(second.stdout, contains('Android 原生核心产物已是最新状态'));
   });
 
   test('preserves an explicit NDK and CMake generator', () async {
-    if (hostLibclang == null) {
-      markTestSkipped('成功构建分支需要宿主机安装 libclang');
-      return;
-    }
     environment['ANDROID_NDK_HOME'] = ndk.path;
     environment['CMAKE_GENERATOR'] = 'Unix Makefiles';
     final result = await prepare();

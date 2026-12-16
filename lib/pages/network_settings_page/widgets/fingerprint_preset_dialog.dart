@@ -3,7 +3,7 @@ import 'package:app_icons/app_icons.dart';
 import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 
-import '../../../l10n/app_localizations.dart';
+import '../../../l10n/s.dart';
 import '../../../services/network/fingerprint/fingerprint_presets.dart';
 
 /// 自动档独立展示，手动档按平台浏览；选择仍直接返回稳定 ID。

@@ -6,6 +6,7 @@ import 'package:fluxdo/widgets/markdown_editor/composer_submission_snapshot.dart
 
 import '../markdown_editor/uploads/upload_task_labels.dart';
 
+import 'package:fluxdo/widgets/markdown_editor/composer_draft_restore_banner.dart';
 import 'package:fluxdo/widgets/markdown_editor/composer_draft_status.dart';
 
 import '../../utils/platform_utils.dart';
@@ -32,6 +33,9 @@ import '../markdown_editor/rich_composer/rich_composer_editor.dart';
 import '../../providers/preferences_provider.dart';
 import '../../models/topic.dart';
 import '../../models/draft.dart';
+import '../../pages/create_topic_page.dart';
+import '../../pages/topic_detail_page/topic_detail_page.dart';
+import '../../services/preloaded_data_service.dart';
 import '../../providers/category_provider.dart';
 import '../../services/composer_min_length_resolver.dart';
 import '../../models/pending_post.dart';
@@ -48,6 +52,7 @@ import 'package:dio/dio.dart';
 import '../../services/app_error_handler.dart';
 import '../../services/network/exceptions/api_exception.dart';
 import '../../services/toast_service.dart';
+import '../../theme/theme_style.dart';
 import '../common/smart_avatar.dart';
 import '../../l10n/s.dart';
 import '../../utils/dialog_utils.dart';
@@ -95,6 +100,7 @@ Future<Post?> showReplySheet({
   bool composePrivateMessage = false,
   String? draftKey,
   Future<Draft?>? preloadedDraftFuture,
+  Future<void>? draftReleased,
   String? initialContent,
 
   /// [initialContent] 是从快捷回复带来的完整正文：以它为准，不与已存草稿
@@ -102,10 +108,11 @@ Future<Post?> showReplySheet({
   bool initialContentIsComplete = false,
   String? initialTitle,
   String? topicTitle,
-  bool isPrivateMessageTopic = false,
+  bool? isPrivateMessageTopic,
   bool isPmWithNonHumanUser = false,
   ShortcutSurfaceConfig? shortcutSurface,
   ValueChanged<PendingPost>? onEnqueued,
+  void Function(String content, Future<void>? saved)? onDraftClosed,
 
   /// 非空时编辑器从这个全局矩形（如快捷回复面板）连续变形展开，
   /// 而不是从屏幕底部滑入
@@ -133,6 +140,7 @@ Future<Post?> showReplySheet({
       composePrivateMessage: composePrivateMessage,
       draftKey: draftKey,
       preloadedDraftFuture: preloadedDraftFuture,
+      draftReleased: draftReleased,
       initialContent: initialContent,
       initialContentIsComplete: initialContentIsComplete,
       initialTitle: initialTitle,
@@ -140,6 +148,7 @@ Future<Post?> showReplySheet({
       isPrivateMessageTopic: isPrivateMessageTopic,
       isPmWithNonHumanUser: isPmWithNonHumanUser,
       onEnqueued: onEnqueued,
+      onDraftClosed: onDraftClosed,
     );
     if (morphFrom != null) {
       return await showAppMorphSheet<Post?>(
@@ -159,7 +168,7 @@ Future<Post?> showReplySheet({
       context: context,
       isScrollControlled: true,
       respectPopScopeOnDrag: true,
-      useSafeArea: false,
+      useSafeArea: true,
       backgroundColor: Colors.transparent,
       shortcutSurface: shortcutSurface,
       // 动态帖子位于弹层下方时，全屏实时模糊会被每个动画帧重新计算，
@@ -196,7 +205,7 @@ Future<Post?> showEditSheet({
       context: context,
       isScrollControlled: true,
       respectPopScopeOnDrag: true,
-      useSafeArea: false,
+      useSafeArea: true,
       backgroundColor: Colors.transparent,
       shortcutSurface: shortcutSurface,
       blur: false,
@@ -224,15 +233,21 @@ class ReplySheet extends ConsumerStatefulWidget {
   final String? draftKey; // 恢复已有草稿时传入的原草稿 key
   final Post? editPost; // 编辑模式：要编辑的帖子
   final Future<Draft?>? preloadedDraftFuture; // 预加载的草稿
+  /// 前一位编辑器的保存或删除完成后，才能读取同一份本地和远端草稿。
+  final Future<void>? draftReleased;
   final String? initialContent; // 预填内容（划词引用时使用）
 
   /// [initialContent] 为完整正文（从快捷回复展开），不与已存草稿拼接
   final bool initialContentIsComplete;
   final String? initialTitle; // 预填标题（私信模式时使用）
   final String? topicTitle; // 普通回帖审核时带上的话题标题
-  final bool isPrivateMessageTopic; // 当前话题是否为私信话题
+  final bool? isPrivateMessageTopic; // null 表示入口没有提供原话题类型
   final bool isPmWithNonHumanUser; // 当前私信话题是否包含非真人用户
   final ValueChanged<PendingPost>? onEnqueued; // 帖子被送审时回调
+
+  /// 关闭时把最终正文和后台保存任务交回话题页。已发送、舍弃或清空时正文为空。
+  /// 保存任务为 null 表示预填内容还没有与原草稿合并，需由接手方完成。
+  final void Function(String content, Future<void>? saved)? onDraftClosed;
 
   /// 停靠形态（宽屏帖子列底部的非模态编辑器）：非 null 时编辑器不是路由，
   /// 关闭 / 发送完成通过它交还宿主（参数为发出的帖子，未发出为 null）
@@ -248,13 +263,15 @@ class ReplySheet extends ConsumerStatefulWidget {
     this.draftKey,
     this.editPost,
     this.preloadedDraftFuture,
+    this.draftReleased,
     this.initialContent,
     this.initialContentIsComplete = false,
     this.initialTitle,
     this.topicTitle,
-    this.isPrivateMessageTopic = false,
+    this.isPrivateMessageTopic,
     this.isPmWithNonHumanUser = false,
     this.onEnqueued,
+    this.onDraftClosed,
     this.onDockedClose,
   });
 
@@ -264,13 +281,17 @@ class ReplySheet extends ConsumerStatefulWidget {
 
 /// 停靠形态下宿主对编辑器的操作（经 GlobalKey 取 state）
 abstract interface class ReplyComposerHandle {
-  /// 正文是否有内容
+  /// 是否有进行中或失败待处理的上传任务
+  bool get hasPendingUploads;
+
+  /// 正文是否有内容（富文本模式会先静默同步缓冲）
   bool get hasContent;
 
   /// 取出当前完整正文（富文本模式先序列化）并让出草稿：此后编辑器卸载时
   /// 不再写草稿，由宿主带着正文重建编辑器。[deleteDraft] 为 true 时同时
-  /// 删除当前回复对象的草稿（正文整体迁到别的回复对象）
-  Future<String> detachContent({required bool deleteDraft});
+  /// 删除当前回复对象的草稿（正文整体迁到别的回复对象）。
+  /// 存在未完成上传或富文本导出失败时返回 null（不让出、不删草稿）。
+  Future<String?> detachContent({required bool deleteDraft});
 }
 
 class _ReplySheetState extends ConsumerState<ReplySheet>
@@ -287,17 +308,18 @@ class _ReplySheetState extends ConsumerState<ReplySheet>
     }
   }
 
-  @override
-  bool get hasContent => _contentController.text.trim().isNotEmpty;
+  bool get _hasPendingUploads =>
+      (_editorKey.currentState?.hasPendingUploads ?? false) ||
+      (_richKey.currentState?.hasPendingUploads ?? false);
 
-  /// 首次挂载时淡入（富文本编辑器在入场动画结束后才出现，不要硬切）
-  Widget _fadeIn(Widget child) => TweenAnimationBuilder<double>(
-    tween: Tween(begin: 0, end: 1),
-    duration: const Duration(milliseconds: 160),
-    builder: (context, opacity, child) =>
-        Opacity(opacity: opacity, child: child),
-    child: child,
-  );
+  @override
+  bool get hasPendingUploads => _hasPendingUploads;
+
+  @override
+  bool get hasContent {
+    _richKey.currentState?.flushToController(commitInlineEdits: false);
+    return _contentController.text.trim().isNotEmpty;
+  }
 
   @override
   void didChangeDependencies() {
@@ -321,8 +343,12 @@ class _ReplySheetState extends ConsumerState<ReplySheet>
   }
 
   @override
-  Future<String> detachContent({required bool deleteDraft}) async {
-    _flushRichContent();
+  Future<String?> detachContent({required bool deleteDraft}) async {
+    if (_hasPendingUploads) {
+      ToastService.showInfo(context.l10n.editorUploads_pendingSwitchMode);
+      return null;
+    }
+    if (!_flushRichContent()) return null;
     final content = _contentController.text;
     _discarded = true;
     _draftController?.disable();
@@ -332,6 +358,7 @@ class _ReplySheetState extends ConsumerState<ReplySheet>
 
   /// 富文本导入失败(cook 不可用)时本次会话降级纯文本
   bool _richFallback = false;
+  bool _pendingRichSwitch = false;
   bool _allowClose = false;
   bool _closePending = false;
   bool _richModeEnabled = false;
@@ -358,7 +385,7 @@ class _ReplySheetState extends ConsumerState<ReplySheet>
       }
       if (!mounted) return;
       setState(() => _allowClose = true);
-      // 等待 PopScope 更新许可；dispose 随后保存刚刚同步的草稿。
+      // 等待 PopScope 更新许可，成功退出后交回刚刚同步的正文。
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) _finish(result);
       });
@@ -387,7 +414,12 @@ class _ReplySheetState extends ConsumerState<ReplySheet>
     final text = _contentController.text;
     return SingleChildScrollView(
       key: const ValueKey('reply-preview'),
-      padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+      padding: EdgeInsets.fromLTRB(
+        16,
+        12,
+        16,
+        12 + MediaQuery.paddingOf(context).bottom,
+      ),
       child: text.trim().isEmpty
           ? Text(
               S.current.editor_noContent,
@@ -431,19 +463,66 @@ class _ReplySheetState extends ConsumerState<ReplySheet>
       _togglePreview();
       return;
     }
+    final currentEditorMode =
+        (ref.read(preferencesProvider).useRichComposer && !_richFallback)
+        ? ComposerViewMode.rich
+        : ComposerViewMode.source;
+    final switchingEditor = next != currentEditorMode;
+    if (switchingEditor && _hasPendingUploads) {
+      ToastService.showInfo(context.l10n.editorUploads_pendingSwitchMode);
+      return;
+    }
     final hadFocus = _contentFocusNode.hasFocus;
     if (!_flushRichContent()) return;
     _editorKey.currentState?.closeEmojiPanel();
     _richKey.currentState?.closeEmojiPanel();
-    _contentFocusNode.unfocus();
+    final waitingRich = switchingEditor && next == ComposerViewMode.rich;
+    if (switchingEditor) {
+      _pendingSwitchScrollFraction = currentEditorMode == ComposerViewMode.rich
+          ? _richKey.currentState?.scrollFraction
+          : _editorKey.currentState?.scrollFraction;
+      final currentKeyboard = MediaQuery.viewInsetsOf(context).bottom;
+      final keepKeyboardAlive =
+          !PlatformUtils.isDesktop && hadFocus && currentKeyboard > 0;
+      _pendingSwitchHeldKeyboardHeight = keepKeyboardAlive
+          ? currentKeyboard
+          : null;
+      _pendingFocusAfterSwitch = hadFocus;
+      if (!_showPreview) {
+        _pendingSwitchToken = _switchTransition.captureBeforeSwitch(
+          waitForReady: waitingRich,
+          keepKeyboardAlive: keepKeyboardAlive,
+        );
+      } else {
+        _pendingSwitchToken = null;
+        _switchTransition.cancelPending();
+      }
+    }
     setState(() {
       _showPreview = false;
+      _pendingRichSwitch = next == ComposerViewMode.rich;
       _richFallback = next == ComposerViewMode.source;
     });
-    if (hadFocus) {
+    if (hadFocus && !waitingRich) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) _contentFocusNode.requestFocus();
+        if (!mounted) return;
+        _pendingFocusAfterSwitch = false;
+        if (!_sourceFocusNode.hasFocus) {
+          _sourceFocusNode.requestFocus();
+        }
       });
+    }
+  }
+
+  void _handleRichEditorReady() {
+    final token = _pendingSwitchToken;
+    _pendingSwitchToken = null;
+    _switchTransition.markReady(token);
+    if (_pendingFocusAfterSwitch) {
+      _pendingFocusAfterSwitch = false;
+      if (mounted && !_richFocusNode.hasFocus) {
+        _richFocusNode.requestFocus();
+      }
     }
   }
 
@@ -490,6 +569,8 @@ class _ReplySheetState extends ConsumerState<ReplySheet>
   void _togglePreview() {
     final leaving = _showPreview;
     if (!leaving) {
+      _switchTransition.cancelPending();
+      _pendingSwitchToken = null;
       _previewHadFocus = _contentFocusNode.hasFocus;
       if (!_flushRichContent()) return;
       _editorKey.currentState?.closeEmojiPanel();
@@ -548,6 +629,122 @@ class _ReplySheetState extends ConsumerState<ReplySheet>
         : null,
   );
 
+  bool _replyModeMenuOpen = false;
+
+  Widget _buildReplyModeChevron(ThemeData theme) {
+    final animate =
+        !(MediaQuery.disableAnimationsOf(context) ||
+            MediaQuery.reduceMotionOf(context));
+    return AnimatedRotation(
+      turns: _replyModeMenuOpen ? 0.5 : 0,
+      duration: animate ? const Duration(milliseconds: 180) : Duration.zero,
+      curve: Curves.easeOutCubic,
+      child: Icon(
+        AppIcons.expandMore,
+        size: 18,
+        color: theme.colorScheme.onSurfaceVariant,
+      ),
+    );
+  }
+
+  Widget _wrapReplyModeMenu(ThemeData theme, {required Widget child}) {
+    final colors = theme.colorScheme;
+    final shadows = context.themeStyle.shadows;
+    final triggerRadius = context.shapes.borderRadius(10);
+    final animate =
+        !(MediaQuery.disableAnimationsOf(context) ||
+            MediaQuery.reduceMotionOf(context));
+    return SwipeDismissiblePopupMenuButton<bool>(
+      tooltip: context.l10n.post_switchReplyType,
+      position: PopupMenuPosition.under,
+      offset: const Offset(0, 12),
+      padding: EdgeInsets.zero,
+      menuPadding: const EdgeInsets.symmetric(vertical: 4),
+      borderRadius: triggerRadius,
+      requestFocus: PlatformUtils.isDesktop,
+      color: colors.surfaceContainer,
+      elevation: shadows ? 3 : 0,
+      shadowColor: colors.shadow.withValues(alpha: .24),
+      surfaceTintColor: Colors.transparent,
+      shape: RoundedSuperellipseBorder(
+        borderRadius: context.shapes.borderRadius(12),
+        side: BorderSide(
+          color: colors.outlineVariant.withValues(alpha: .45),
+          width: .6,
+        ),
+      ),
+      enabled: !_isLoadingDraft && !_submissionPending && !_allowClose,
+      onOpened: () {
+        if (mounted && !_replyModeMenuOpen) {
+          setState(() => _replyModeMenuOpen = true);
+        }
+      },
+      onCanceled: () {
+        if (mounted && _replyModeMenuOpen) {
+          setState(() => _replyModeMenuOpen = false);
+        }
+      },
+      onSelected: (_) {
+        if (mounted && _replyModeMenuOpen) {
+          setState(() => _replyModeMenuOpen = false);
+        }
+        _replyAsLinkedTopic();
+      },
+      itemBuilder: (context) => [
+        PopupMenuItem<bool>(
+          value: true,
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                AppIcons.openInNew,
+                size: 18,
+                color: colors.onSurfaceVariant,
+              ),
+              const SizedBox(width: 12),
+              Flexible(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      context.l10n.post_replyAsLinkedTopic,
+                      style: theme.textTheme.bodyMedium?.copyWith(
+                        fontWeight: FontWeight.w600,
+                        color: colors.onSurface,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      context.l10n.post_replyAsLinkedTopicHint,
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: colors.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ],
+      child: AnimatedContainer(
+        duration: animate ? const Duration(milliseconds: 160) : Duration.zero,
+        curve: Curves.easeOutCubic,
+        constraints: const BoxConstraints(minHeight: 40),
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+        decoration: ShapeDecoration(
+          color: _replyModeMenuOpen
+              ? colors.onSurface.withValues(alpha: 0.08)
+              : Colors.transparent,
+          shape: RoundedSuperellipseBorder(borderRadius: triggerRadius),
+        ),
+        child: child,
+      ),
+    );
+  }
+
   Widget _buildHeaderTitle(
     ThemeData theme, {
     TextStyle? style,
@@ -563,49 +760,123 @@ class _ReplySheetState extends ConsumerState<ReplySheet>
         : target != null
         ? context.l10n.post_replyToUser(target.username)
         : context.l10n.post_replyToTopic;
-    return Row(
+    final canSwitch = _canReplyAsLinkedTopic && !wrapTarget;
+    final titleText = Text(
+      wrapTarget && target != null ? '@${target.username}' : label,
+      key: const ValueKey('reply-composer-title-text'),
+      semanticsLabel: label,
+      style: style,
+      maxLines: wrapTarget ? null : 1,
+      overflow: wrapTarget ? TextOverflow.visible : TextOverflow.ellipsis,
+    );
+    final title = Row(
+      mainAxisSize: canSwitch ? MainAxisSize.min : MainAxisSize.max,
       children: [
         if (!_isEditMode && !_isPrivateMessage && target != null) ...[
           SmartAvatar(
             imageUrl: target.getAvatarUrl().isNotEmpty
                 ? target.getAvatarUrl()
                 : null,
-            radius: 14,
+            radius: 12,
             fallbackText: target.username,
             backgroundColor: theme.colorScheme.primaryContainer,
           ),
           const SizedBox(width: 8),
-        ],
-        Expanded(
-          child: Tooltip(
-            message: label,
-            child: Text(
-              wrapTarget ? '@${target!.username}' : label,
-              key: const ValueKey('reply-composer-title-text'),
-              style: style,
-              maxLines: wrapTarget ? null : 1,
-              overflow: wrapTarget
-                  ? TextOverflow.visible
-                  : TextOverflow.ellipsis,
-            ),
+        ] else if (canSwitch) ...[
+          Icon(
+            AppIcons.reply,
+            size: 18,
+            color: theme.colorScheme.onSurfaceVariant,
           ),
+          const SizedBox(width: 6),
+        ],
+        Flexible(
+          child: canSwitch
+              ? titleText
+              : Tooltip(message: label, child: titleText),
         ),
+        if (canSwitch) ...[
+          const SizedBox(width: 4),
+          _buildReplyModeChevron(theme),
+        ],
       ],
     );
+    if (!canSwitch) return title;
+    return _wrapReplyModeMenu(theme, child: title);
+  }
+
+  bool get _canReplyAsLinkedTopic =>
+      !_isEditMode &&
+      !_isPrivateMessage &&
+      widget.isPrivateMessageTopic == false &&
+      widget.topicId != null &&
+      widget.topicTitle?.trim().isNotEmpty == true &&
+      PreloadedDataService().currentUserSync?['can_create_topic'] == true;
+
+  Future<void> _replyAsLinkedTopic() async {
+    if (!_canReplyAsLinkedTopic ||
+        _isLoadingDraft ||
+        _submissionPending ||
+        _closePending ||
+        _allowClose ||
+        _discarded) {
+      return;
+    }
+    if (_warnAboutPendingUploads() || !_flushRichContent()) return;
+
+    final title = widget.topicTitle!.replaceAllMapped(
+      RegExp(r'[\\\[\]*_`<>]'),
+      (match) => '\\${match[0]}',
+    );
+    final number = widget.replyToPost?.postNumber ?? 1;
+    final url =
+        '${DiscourseService.baseUrl}/t/topic/${widget.topicId}'
+        '${number == 1 ? '' : '/$number'}';
+    final intro = context.l10n.post_continueDiscussion('[$title]($url)');
+    final page = CreateTopicPage(
+      initialCategoryId: widget.categoryId,
+      initialContent: '$intro\n\n${_contentController.text}',
+      draftKey: '${Draft.newTopicKey}_${DateTime.now().microsecondsSinceEpoch}',
+    );
+    final navigator = Navigator.of(context);
+    final route = InteractionPageRoute<int>(builder: (_) => page);
+    _allowClose = true;
+    _discarded = true;
+    final sourceDraft = _draftController;
+    sourceDraft?.disable();
+    // 新编辑器首帧已接手正文并调度草稿保存，再清理原回复草稿。
+    _closingWrite = WidgetsBinding.instance.endOfFrame.then((_) async {
+      await sourceDraft?.deleteDraft();
+    });
+    final Future<int?> created;
+    if (_docked) {
+      _finish();
+      created = navigator.push(route);
+    } else {
+      created = navigator.pushReplacement<int, Post?>(route);
+    }
+    final topicId = await created;
+    if (topicId != null && navigator.mounted) {
+      navigator.push(
+        InteractionPageRoute(builder: (_) => TopicDetailPage(topicId: topicId)),
+      );
+    }
   }
 
   Widget _buildResponsiveHeader(ThemeData theme, double width) {
     final target = widget.replyToPost;
+    final canSwitch = _canReplyAsLinkedTopic;
     final compactTarget =
         (width < 600 || !PlatformUtils.isDesktop) &&
         !_isEditMode &&
         !_isPrivateMessage &&
         target != null;
-    final style = compactTarget
-        ? theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w600)
-        : null;
+    final style = theme.textTheme.titleMedium?.copyWith(
+      fontWeight: FontWeight.w600,
+      color: theme.colorScheme.onSurface,
+    );
     double? titleWidth;
-    if (compactTarget) {
+    if (compactTarget || (canSwitch && target != null)) {
       final painter = TextPainter(
         text: TextSpan(
           text: context.l10n.post_replyToUser(target.username),
@@ -615,13 +886,44 @@ class _ReplySheetState extends ConsumerState<ReplySheet>
         textScaler: MediaQuery.textScalerOf(context),
         maxLines: 1,
       )..layout();
-      titleWidth = painter.width.ceilToDouble() + 28 + 8;
+      // 计入头像、间距，以及可切换时触发区留白与下拉箭头，决定是否给长用户名独占一行。
+      titleWidth =
+          painter.width.ceilToDouble() +
+          24 +
+          8 +
+          (canSwitch ? 16 + 4 + 18 : 0);
       painter.dispose();
     }
-    // 56 navigation + 32 title margins + 44 more + 8 gap + 48 submit + 16 trailing.
-    // When even the compact action row cannot fit the recipient, give it its
-    // own full-width row instead of truncating the identity or shrinking taps.
-    final separateTarget = compactTarget && titleWidth! > width - 204;
+    // 56 navigation + title margins + 44 more + 8 gap + 48 submit + 16 trailing.
+    // 可切换时 titleSpacing 为 0，触发区自带左右留白，保留更多行内宽度给回复对象。
+    final separateTarget =
+        titleWidth != null && titleWidth > width - (canSwitch ? 184 : 204);
+    final separateHeaderTitle = canSwitch
+        ? _wrapReplyModeMenu(
+            theme,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(
+                  AppIcons.reply,
+                  size: 18,
+                  color: theme.colorScheme.onSurfaceVariant,
+                ),
+                const SizedBox(width: 6),
+                Flexible(
+                  child: Text(
+                    context.l10n.common_reply,
+                    style: style,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+                const SizedBox(width: 4),
+                _buildReplyModeChevron(theme),
+              ],
+            ),
+          )
+        : Text(context.l10n.common_reply, style: style);
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
@@ -632,13 +934,14 @@ class _ReplySheetState extends ConsumerState<ReplySheet>
             primary: false,
             centerTitle: false,
             automaticallyImplyLeading: false,
+            titleSpacing: canSwitch ? 0 : 4,
             leading: CloseButton(
               onPressed: () => _docked
                   ? _closeWithCurrentContent(null)
                   : Navigator.of(context).maybePop(),
             ),
             title: separateTarget
-                ? Text(context.l10n.common_reply)
+                ? separateHeaderTitle
                 : _buildHeaderTitle(theme, style: style),
             backgroundColor: Colors.transparent,
             surfaceTintColor: Colors.transparent,
@@ -663,10 +966,21 @@ class _ReplySheetState extends ConsumerState<ReplySheet>
   }
 
   var _richKey = GlobalKey<RichComposerEditorState>();
+  final _switchTransition = ComposerSwitchTransitionController();
+  double? _pendingSwitchScrollFraction;
+  double? _pendingSwitchHeldKeyboardHeight;
+  bool _pendingFocusAfterSwitch = false;
+  int? _pendingSwitchToken;
 
   final _titleController = TextEditingController();
   final _contentController = TextEditingController();
-  final _contentFocusNode = FocusNode();
+  // 双模编辑器各自持有独立 FocusNode，切模式时同帧直接接管焦点，避免提前 unfocus 触发键盘下坠。
+  final _richFocusNode = FocusNode(debugLabel: 'ReplySheetRichFocus');
+  final _sourceFocusNode = FocusNode(debugLabel: 'ReplySheetSourceFocus');
+  FocusNode get _contentFocusNode =>
+      (ref.read(preferencesProvider).useRichComposer && !_richFallback)
+      ? _richFocusNode
+      : _sourceFocusNode;
   var _editorKey = GlobalKey<MarkdownEditorState>();
 
   bool _isSubmitting = false;
@@ -676,6 +990,13 @@ class _ReplySheetState extends ConsumerState<ReplySheet>
   bool _isLoadingRaw = false; // 编辑模式：加载原始内容中
   String? _originalContent;
   bool _isLoadingDraft = false; // 加载草稿中
+  bool _draftSettled = false;
+  Future<void>? _draftLoading;
+  Future<void>? _closingWrite;
+  Draft? _pendingRestoreDraft;
+  bool _userModifiedBeforeDraftReady = false;
+  late final String _initialBodySnapshot = widget.initialContent ?? '';
+  late final String _initialTitleSnapshot = widget.initialTitle ?? '';
 
   /// 草稿加载遮罩是否显示：加载很快结束（多数情况，点回复时已预取）时
   /// 不出现，免得在入场动画里闪一下遮罩与转圈
@@ -712,7 +1033,7 @@ class _ReplySheetState extends ConsumerState<ReplySheet>
 
   /// 是否在私信话题中（创建新私信 或 回复已有私信话题）
   bool get _isInPrivateMessageContext =>
-      _isPrivateMessage || widget.isPrivateMessageTopic;
+      _isPrivateMessage || widget.isPrivateMessageTopic == true;
   bool get _isEditMode => widget.editPost != null;
 
   /// 当前正文最小字数（含 warden 等站点插件按分类的改写）
@@ -814,11 +1135,20 @@ class _ReplySheetState extends ConsumerState<ReplySheet>
       draftKey: draftKey,
       localStore: ref.read(localDraftStoreProvider),
       onRemoteDraftChanged: (data) {
-        if (mounted &&
-            !_allowClose &&
-            !_submitted &&
-            !_discarded &&
-            (!_isLoadingDraft || _reloadingDraft)) {
+        if (!mounted ||
+            _draftSettled ||
+            _allowClose ||
+            _submitted ||
+            _discarded) {
+          return;
+        }
+        if (_pendingRestoreDraft != null && !_reloadingDraft) {
+          setState(
+            () => _pendingRestoreDraft = Draft(draftKey: draftKey, data: data),
+          );
+          return;
+        }
+        if (!_isLoadingDraft || _reloadingDraft) {
           _restoreDraft(
             Draft(draftKey: draftKey, data: data),
             appendInitialContent: false,
@@ -826,15 +1156,30 @@ class _ReplySheetState extends ConsumerState<ReplySheet>
         }
       },
       currentEditorData: () {
-        if (!mounted || (_isLoadingDraft && !_reloadingDraft)) return null;
+        if (!mounted ||
+            _draftSettled ||
+            (_isLoadingDraft && !_reloadingDraft) ||
+            _pendingRestoreDraft != null) {
+          return null;
+        }
         if (!_flushRichContent()) return null;
         return _currentDraftData();
       },
+      canAdoptRemote: () =>
+          mounted &&
+          !_hasPendingUploads &&
+          !(_richKey.currentState?.isMirrorSyncBlocked ?? false),
     );
     if (shouldLoadDraft) {
-      _loadExistingDraft();
+      _draftLoading = _loadExistingDraft();
     }
   }
+
+  bool _hasEarlyUserEdits() =>
+      _userModifiedBeforeDraftReady ||
+      _hasPendingUploads ||
+      _contentController.text != _initialBodySnapshot ||
+      (_isPrivateMessage && _titleController.text != _initialTitleSnapshot);
 
   /// 加载现有草稿
   Future<void> _loadExistingDraft() async {
@@ -842,34 +1187,86 @@ class _ReplySheetState extends ConsumerState<ReplySheet>
     // 从快捷回复展开时正文已确定，不需要加载遮罩
     if (!widget.initialContentIsComplete) {
       _loadingOverlayTimer = Timer(_loadingOverlayDelay, () {
-        if (mounted && _isLoadingDraft) {
+        if (mounted && !_draftSettled && _isLoadingDraft) {
           setState(() => _loadingOverlayVisible = true);
         }
       });
     }
+    var restoredDraft = false;
+    var modifiedEarly = false;
     try {
+      final preload = widget.preloadedDraftFuture;
+      final released = widget.draftReleased;
+      if (released != null) await released;
       final draft = await _draftController?.loadDraft(
-        preloadedDraftFuture: widget.preloadedDraftFuture,
+        preloadedDraftFuture: preload,
       );
-      if (!mounted || _allowClose) return;
+      if (!mounted || _draftSettled || _discarded || _allowClose) return;
+      _richKey.currentState?.flushToController(commitInlineEdits: false);
+      modifiedEarly = _hasEarlyUserEdits();
 
       // 从快捷回复展开时正文已是最新，草稿只用于建立同步基线
       if (draft != null &&
           draft.hasContent &&
           !widget.initialContentIsComplete) {
-        // 回复模式直接恢复，不需要确认
-        _restoreDraft(draft);
+        if (modifiedEarly) {
+          // 450ms 加载窗口内用户已抢先输入：保留当前输入，改为非阻塞恢复提示条
+          if (draft.data.contentFingerprint !=
+              _currentDraftData().contentFingerprint) {
+            setState(() => _pendingRestoreDraft = draft);
+          }
+        } else {
+          // 未抢先输入时保持回复模式直接恢复
+          restoredDraft = true;
+          _restoreDraft(draft);
+        }
       }
     } finally {
       _loadingOverlayTimer?.cancel();
-      if (mounted && !_allowClose) {
+      if (mounted && !_draftSettled && !_discarded && !_allowClose) {
+        if (!restoredDraft) {
+          _richKey.currentState?.flushToController(commitInlineEdits: false);
+          modifiedEarly = modifiedEarly || _hasEarlyUserEdits();
+        }
         setState(() {
           _isLoadingDraft = false;
           _loadingOverlayVisible = false;
         });
-        if (widget.initialContent?.isNotEmpty == true) _onContentChanged();
-        _contentFocusNode.requestFocus();
+        if (_pendingRestoreDraft == null) {
+          _userModifiedBeforeDraftReady = false;
+          if (widget.initialContent?.isNotEmpty == true ||
+              (!restoredDraft && modifiedEarly)) {
+            _onContentChanged();
+          }
+        }
+        if (!_contentFocusNode.hasFocus) {
+          _contentFocusNode.requestFocus();
+        }
       }
+    }
+  }
+
+  void _acceptPendingDraft() {
+    final pending = _pendingRestoreDraft;
+    if (pending == null) return;
+    final target = _draftController?.currentDraft ?? pending;
+    _pendingRestoreDraft = null;
+    _userModifiedBeforeDraftReady = false;
+    _restoreDraft(target, appendInitialContent: false);
+  }
+
+  void _discardPendingDraft() {
+    if (_pendingRestoreDraft == null) return;
+    setState(() => _pendingRestoreDraft = null);
+    _richKey.currentState?.flushToController();
+    _userModifiedBeforeDraftReady = false;
+    final keepUserInput =
+        _contentController.text.trim().isNotEmpty ||
+        (_isPrivateMessage && _titleController.text.trim().isNotEmpty);
+    if (keepUserInput) {
+      _draftController?.scheduleSave(_currentDraftData());
+    } else {
+      unawaited(_draftController?.deleteDraft());
     }
   }
 
@@ -895,15 +1292,22 @@ class _ReplySheetState extends ConsumerState<ReplySheet>
 
     if (confirm == true && mounted) {
       _discarded = true;
-      _draftController?.disable();
-      await _draftController?.deleteDraft();
+      _closingWrite = _deleteAfterLoading();
+      await _closingWrite;
       if (mounted) _finish();
     }
+  }
+
+  Future<void> _deleteAfterLoading() async {
+    if (_isLoadingDraft) await _draftLoading;
+    _draftController?.disable();
+    await _draftController?.deleteDraft();
   }
 
   /// 恢复草稿内容
   void _restoreDraft(Draft draft, {bool appendInitialContent = true}) {
     _restoringDraft = true;
+    _pendingRestoreDraft = null;
     _richKey.currentState?.prepareForDocumentReplacement();
     _richKey = GlobalKey<RichComposerEditorState>();
     _editorKey = GlobalKey<MarkdownEditorState>();
@@ -947,10 +1351,18 @@ class _ReplySheetState extends ConsumerState<ReplySheet>
   }
 
   void _onContentChanged() {
-    if (_isEditMode ||
+    if (_draftSettled ||
+        _isEditMode ||
         _draftController == null ||
-        _isLoadingDraft ||
         _restoringDraft) {
+      return;
+    }
+    if (_isLoadingDraft || _pendingRestoreDraft != null) {
+      if (_contentController.text != _initialBodySnapshot ||
+          (_isPrivateMessage &&
+              _titleController.text != _initialTitleSnapshot)) {
+        _userModifiedBeforeDraftReady = true;
+      }
       return;
     }
 
@@ -969,8 +1381,10 @@ class _ReplySheetState extends ConsumerState<ReplySheet>
   AppLifecycleListener? _draftLifecycle;
   void _flushDraftForLifecycle({bool refresh = false}) {
     if (!mounted ||
+        _draftSettled ||
         _isSubmitting ||
         _isLoadingDraft ||
+        _pendingRestoreDraft != null ||
         _submitted ||
         _discarded) {
       return;
@@ -1062,53 +1476,79 @@ class _ReplySheetState extends ConsumerState<ReplySheet>
     }
   }
 
-  @override
-  void dispose() {
+  /// 路由一旦退出，底栏就可能再次接收输入。退场动画结束后的卸载不能再次覆盖它。
+  void _settleDraft() {
+    if (_draftSettled) return;
+    _draftSettled = true;
     _loadingOverlayTimer?.cancel();
-    _routeAnimation?.removeStatusListener(_onRouteAnimationStatus);
     final rich = _richKey.currentState;
     final currentContentSafe = rich != null
         ? rich.flushToController()
-        : (_allowClose || _showPreview || _richFallback || !_richModeEnabled);
+        : (_isLoadingDraft ||
+              _allowClose ||
+              _showPreview ||
+              _richFallback ||
+              !_richModeEnabled);
+
+    // 富文本的最后一次序列化已经完成，交回的正文与保存的快照必须一致。
+    final draft = _draftController;
+    final onClosed = widget.onDraftClosed;
+    if (_submitted || _discarded) {
+      onClosed?.call(
+        '',
+        _closingWrite ?? widget.draftReleased ?? Future<void>.value(),
+      );
+    } else if (currentContentSafe && draft != null && !_reloadingDraft) {
+      final data = _currentDraftData();
+      if (_isLoadingDraft &&
+          (onClosed == null || !widget.initialContentIsComplete)) {
+        // 接手方将重新核对原稿，退场中的控制器不再自动上传本地快照。
+        if (onClosed != null) draft.disable();
+        // 包括普通回复抢先输入的正文，交由会话合并晚到的原稿。
+        if (data.hasContent) {
+          onClosed?.call(_contentController.text, null);
+        } else {
+          // 未读到原稿时空白不代表删除，仍沿用之前的写入任务。
+          onClosed?.call('', widget.draftReleased ?? Future<void>.value());
+        }
+      } else if (data.hasContent || _pendingRestoreDraft == null) {
+        Future<void> persist() =>
+            data.hasContent ? draft.saveNow(data) : draft.deleteDraft();
+        // 已交接完整正文时无需再次拼接，但仍要等到草稿序号就绪才能写入。
+        _closingWrite = _isLoadingDraft
+            ? _draftLoading!.then((_) => persist())
+            : persist();
+        onClosed?.call(
+          data.hasContent ? _contentController.text : '',
+          _closingWrite,
+        );
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    _switchTransition.dispose();
+    _routeAnimation?.removeStatusListener(_onRouteAnimationStatus);
     _draftLifecycle?.dispose();
-    // 移除监听器
     _contentController.removeListener(_onContentChanged);
     _titleController.removeListener(_onContentChanged);
     _contentController.removeListener(_onContentLengthChanged);
-
-    // 关闭时处理草稿：已提交则跳过，有内容则保存，无内容则删除
-    if (currentContentSafe &&
-        _draftController != null &&
-        !_submitted &&
-        !_discarded &&
-        !_isLoadingDraft) {
-      final hasContent =
-          _contentController.text.trim().isNotEmpty ||
-          (_isPrivateMessage && _titleController.text.trim().isNotEmpty);
-      if (hasContent) {
-        final data = DraftData(
-          reply: _contentController.text,
-          title: _isPrivateMessage ? _titleController.text : null,
-          action: _isPrivateMessage ? 'privateMessage' : 'reply',
-          replyToPostNumber: widget.replyToPost?.postNumber,
-          recipients: _isPrivateMessage ? _recipients : null,
-          archetypeId: _isPrivateMessage ? 'private_message' : 'regular',
-        );
-        // 异步保存，不阻塞 dispose
-        _draftController!.saveNow(data);
-      } else {
-        // 内容为空，删除草稿
-        _draftController!.deleteDraft();
-      }
+    _settleDraft();
+    final draft = _draftController;
+    if (_isLoadingDraft && _closingWrite != null && draft != null) {
+      unawaited(_closingWrite!.whenComplete(draft.dispose));
+    } else {
+      draft?.dispose();
     }
-    _draftController?.dispose();
 
     // 释放 Presence 服务（会自动离开频道）
     _presenceService?.dispose();
 
     _titleController.dispose();
     _contentController.dispose();
-    _contentFocusNode.dispose();
+    _richFocusNode.dispose();
+    _sourceFocusNode.dispose();
     super.dispose();
   }
 
@@ -1148,14 +1588,28 @@ class _ReplySheetState extends ConsumerState<ReplySheet>
     }
   }
 
-  Future<void> _submitChecked() async {
-    if ((_editorKey.currentState?.hasPendingUploads ?? false) ||
-        (_richKey.currentState?.hasPendingUploads ?? false)) {
+  bool _warnAboutPendingUploads() {
+    if (_hasPendingUploads) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text(UploadTaskLabels.of(context).pendingSubmit)),
       );
-      return;
+      return true;
     }
+    return false;
+  }
+
+  Future<void> _submitChecked() async {
+    if (widget.draftReleased != null && _isLoadingDraft) {
+      final body = _contentController.text;
+      await _draftLoading;
+      if (!mounted ||
+          _draftSettled ||
+          _allowClose ||
+          body != _contentController.text) {
+        return;
+      }
+    }
+    if (_warnAboutPendingUploads()) return;
 
     // 富文本模式:镜像 debounce 窗口内提交也不丢内容,先强制序列化
     if (!_flushRichContent()) return;
@@ -1197,7 +1651,7 @@ class _ReplySheetState extends ConsumerState<ReplySheet>
     )) {
       return;
     }
-    if (!mounted || _closePending || _allowClose) return;
+    if (!mounted || _draftSettled || _closePending || _allowClose) return;
     if (!approved.verify(
       synchronize: _flushRichContent,
       read: _submissionValues,
@@ -1228,6 +1682,7 @@ class _ReplySheetState extends ConsumerState<ReplySheet>
           onDraftSequence: (seq) => _draftController?.syncSequence(seq),
         );
         // 发送成功后删除草稿
+        _pendingRestoreDraft = null;
         await _draftController?.deleteDraft();
         _submitted = true;
         if (!mounted || _allowClose) return;
@@ -1242,12 +1697,14 @@ class _ReplySheetState extends ConsumerState<ReplySheet>
           onEnqueued: widget.onEnqueued,
         );
         if (!result.succeeded) return;
+        _pendingRestoreDraft = null;
         _submitted = true;
         if (!mounted || _allowClose) return;
         _finish(result.post);
       }
     } on PostEnqueuedException catch (e) {
       // 审核场景：删除草稿，提示用户，关闭编辑器
+      _pendingRestoreDraft = null;
       await _draftController?.deleteDraft();
       _submitted = true;
       if (!mounted || _allowClose) return;
@@ -1269,7 +1726,18 @@ class _ReplySheetState extends ConsumerState<ReplySheet>
     }
   }
 
-  Widget _buildCharCountOverlay() => CharacterCountsOverlay(
+  Widget _buildDraftRestoreBanner(Draft draft, {required bool desktop}) =>
+      ComposerDraftRestoreBanner(
+        draft: draft,
+        desktop: desktop,
+        bannerKey: const ValueKey('reply-draft-banner'),
+        restoreKey: const ValueKey('reply-draft-restore'),
+        discardKey: const ValueKey('reply-draft-discard'),
+        onRestore: _acceptPendingDraft,
+        onDiscard: _discardPendingDraft,
+      );
+
+  Widget _buildBodyOverlay() => CharacterCountsOverlay(
     length: _contentLength,
     minimumLength: _minPostLength,
   );
@@ -1280,8 +1748,7 @@ class _ReplySheetState extends ConsumerState<ReplySheet>
     final theme = Theme.of(context);
 
     // 使用 FractionallySizedBox 固定 0.95 高度
-    // SafeArea(bottom: false)：顶部安全区域由 SafeArea 处理，
-    // 底部安全区域由 ChatBottomPanelContainer 内部管理，避免双重底部间距
+    // 普通弹框由路由避让顶部，变形弹框在这里避让；底部由编辑器或预览处理。
     // CallbackShortcuts 包整个弹层:Cmd/Ctrl+Enter 提交(对齐 Discourse
     // composer),焦点在标题输入框时同样生效;守卫与发送按钮一致。
     // 停靠形态高度由宿主决定：不占 95%、不处理顶部安全区
@@ -1294,15 +1761,27 @@ class _ReplySheetState extends ConsumerState<ReplySheet>
         child: Scaffold(
           backgroundColor: Colors.transparent,
           resizeToAvoidBottomInset: false,
-          // PopScope 用于处理表情面板开启时的返回逻辑
-          // 停靠形态不是路由：返回键照常离开页面（草稿在卸载时保存），
-          // 只在表情面板打开时先收起面板
-          body: PopScope(
-            canPop: _docked
-                ? !_showEmojiPanel
-                : _allowClose && !_showEmojiPanel,
+          // ReactivePopScope 用于处理表情面板开启与未保存内容时的返回逻辑。
+          // 非活跃富文本且无未保存编辑时同步放行，支持 Android 预测式返回；
+          // 正文一旦修改同帧同步翻回拦截，新回复草稿则在关闭时自动保存或清理。
+          body: ReactivePopScope<dynamic>(
+            listenable: _contentController,
+            canPop: () {
+              final richActive =
+                  _richModeEnabled && !_richFallback && !_showPreview;
+              final hasUnsavedEdit =
+                  _isEditMode &&
+                  _contentController.text != (_originalContent ?? '');
+              return _docked
+                  ? !_showEmojiPanel
+                  : (_allowClose || (!richActive && !hasUnsavedEdit)) &&
+                        !_showEmojiPanel;
+            },
             onPopInvokedWithResult: (bool didPop, dynamic result) async {
-              if (didPop) return;
+              if (didPop) {
+                if (widget.onDraftClosed != null) _settleDraft();
+                return;
+              }
               if (!_showEmojiPanel) {
                 _closeWithCurrentContent(result);
                 return;
@@ -1405,16 +1884,9 @@ class _ReplySheetState extends ConsumerState<ReplySheet>
                       Expanded(
                         child: ComposerPreviewPane(
                           previewing: _showPreview,
-                          previewFooter: ComposerPreviewFooter(
-                            metadata: _buildReplyContext(),
-                            rich:
-                                ref
-                                    .watch(preferencesProvider)
-                                    .useRichComposer &&
-                                !_richFallback,
-                          ),
                           preview: _buildPreview(theme),
                           editor: ComposerSwitchFade(
+                            controller: _switchTransition,
                             child:
                                 (ref.watch(
                                       preferencesProvider.select(
@@ -1436,51 +1908,94 @@ class _ReplySheetState extends ConsumerState<ReplySheet>
                                               !_reloadingDraft &&
                                               !widget.initialContentIsComplete))
                                       ? const SizedBox.shrink()
-                                      : _fadeIn(
-                                          RichComposerEditor(
-                                            key: _richKey,
-                                            metaBar: PlatformUtils.isDesktop
-                                                ? null
-                                                : _buildReplyContext(),
-                                            onSwitchToSource: () =>
-                                                _setViewMode(
-                                                  ComposerViewMode.source,
-                                                ),
-                                            controller: _contentController,
-                                            focusNode: _contentFocusNode,
-                                            hintText:
-                                                context.l10n.editor_hintText,
-                                            bodyOverlay:
-                                                _buildCharCountOverlay(),
-                                            emojiPanelHeight: _emojiPanelHeight,
-                                            onEmojiPanelChanged: (show) {
-                                              setState(
-                                                () => _showEmojiPanel = show,
-                                              );
-                                            },
-                                            mentionDataSource: (term) =>
-                                                DiscourseService().searchUsers(
-                                                  term: term,
-                                                  topicId: widget.topicId,
-                                                  categoryId: widget.categoryId,
-                                                  includeGroups:
-                                                      !_isInPrivateMessageContext,
-                                                ),
-                                            onFallbackToPlain: () {
-                                              if (mounted) {
-                                                setState(
-                                                  () => _richFallback = true,
-                                                );
-                                              }
-                                            },
-                                            // 模式切换由编辑台承载。
+                                      : RichComposerEditor(
+                                          key: _richKey,
+                                          initialScrollFraction:
+                                              _pendingSwitchScrollFraction,
+                                          initialHeldKeyboardHeight:
+                                              _pendingSwitchHeldKeyboardHeight,
+                                          onReady: _handleRichEditorReady,
+                                          metaBar: PlatformUtils.isDesktop
+                                              ? null
+                                              : _buildReplyContext(),
+                                          toolbarBanner:
+                                              _pendingRestoreDraft != null
+                                              ? _buildDraftRestoreBanner(
+                                                  _pendingRestoreDraft!,
+                                                  desktop:
+                                                      PlatformUtils.isDesktop,
+                                                )
+                                              : null,
+                                          onSwitchToSource: () => _setViewMode(
+                                            ComposerViewMode.source,
                                           ),
+                                          controller: _contentController,
+                                          focusNode: _richFocusNode,
+                                          hintText:
+                                              context.l10n.editor_hintText,
+                                          bodyOverlay: _buildBodyOverlay(),
+                                          emojiPanelHeight: _emojiPanelHeight,
+                                          onEmojiPanelChanged: (show) {
+                                            setState(
+                                              () => _showEmojiPanel = show,
+                                            );
+                                          },
+                                          mentionDataSource: (term) =>
+                                              DiscourseService().searchUsers(
+                                                term: term,
+                                                topicId: widget.topicId,
+                                                categoryId: widget.categoryId,
+                                                includeGroups:
+                                                    !_isInPrivateMessageContext,
+                                              ),
+                                          onFallbackToPlain: () {
+                                            if (!mounted) return;
+                                            final token = _pendingSwitchToken;
+                                            _pendingSwitchToken = null;
+                                            _switchTransition.markReady(token);
+                                            final restoreFocus =
+                                                _pendingFocusAfterSwitch;
+                                            _pendingFocusAfterSwitch = false;
+                                            final notify = _pendingRichSwitch;
+                                            _pendingRichSwitch = false;
+                                            setState(
+                                              () => _richFallback = true,
+                                            );
+                                            if (restoreFocus) {
+                                              WidgetsBinding.instance
+                                                  .addPostFrameCallback((_) {
+                                                    if (mounted) {
+                                                      _contentFocusNode
+                                                          .requestFocus();
+                                                    }
+                                                  });
+                                            }
+                                            if (notify) {
+                                              ToastService.showInfo(
+                                                S
+                                                    .current
+                                                    .composer_richSwitchFailed,
+                                              );
+                                            }
+                                          },
+                                          // 模式切换由编辑台承载。
                                         ))
                                 : MarkdownEditor(
                                     key: _editorKey,
+                                    autofocus: _pendingFocusAfterSwitch,
+                                    initialScrollFraction:
+                                        _pendingSwitchScrollFraction,
+                                    initialHeldKeyboardHeight:
+                                        _pendingSwitchHeldKeyboardHeight,
                                     metaBar: PlatformUtils.isDesktop
                                         ? null
                                         : _buildReplyContext(),
+                                    toolbarBanner: _pendingRestoreDraft != null
+                                        ? _buildDraftRestoreBanner(
+                                            _pendingRestoreDraft!,
+                                            desktop: PlatformUtils.isDesktop,
+                                          )
+                                        : null,
                                     onSwitchToRich:
                                         ref
                                             .watch(preferencesProvider)
@@ -1490,12 +2005,12 @@ class _ReplySheetState extends ConsumerState<ReplySheet>
                                           )
                                         : null,
                                     controller: _contentController,
-                                    focusNode: _contentFocusNode,
+                                    focusNode: _sourceFocusNode,
                                     hintText: context.l10n.editor_hintText,
                                     expands: true,
                                     // 预览已由头部切换器统一承载(对富文本也生效)
                                     showPreviewButton: false,
-                                    bodyOverlay: _buildCharCountOverlay(),
+                                    bodyOverlay: _buildBodyOverlay(),
                                     emojiPanelHeight: _emojiPanelHeight,
                                     onEmojiPanelChanged: (show) {
                                       setState(() => _showEmojiPanel = show);

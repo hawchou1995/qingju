@@ -226,7 +226,7 @@ class _NavigationRailItem extends StatelessWidget {
                   ? Row(
                       children: [
                         const SizedBox(width: 16),
-                        IconTheme(
+                        IconTheme.merge(
                           data: IconThemeData(color: iconColor, size: 24),
                           child: icon,
                         ),
@@ -245,7 +245,7 @@ class _NavigationRailItem extends StatelessWidget {
                       ],
                     )
                   : Center(
-                      child: IconTheme(
+                      child: IconTheme.merge(
                         data: IconThemeData(color: iconColor, size: 24),
                         child: icon,
                       ),
@@ -526,16 +526,19 @@ class _ActiveDestinationIcon extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final progress = ref.watch(navScrollProgressProvider(dest.id));
     final action = ref.watch(
       preferencesProvider.select((p) => p.bottomSingleTapAction),
     );
 
     final actionIcon = action.icon;
+    // 图标只关心是否越过阈值，滚动距离本身仍供其他消费者读取。
     final showActionIcon =
-        progress >= navScrollIconThreshold &&
         action != NavTapAction.none &&
-        actionIcon != null;
+        actionIcon != null &&
+        ref.watch(
+          navScrollProgressProvider(dest.id)
+              .select((progress) => progress >= navScrollIconThreshold),
+        );
 
     final child = showActionIcon
         ? Icon(actionIcon, key: ValueKey('nav-action-${action.name}'))
@@ -842,7 +845,7 @@ class _CapsuleNavItem extends StatelessWidget {
     // 选中态用强调色与 pill 淡底同源。
     final iconColor = selected ? scheme.primary : scheme.onSurfaceVariant;
 
-    final icon = IconTheme(
+    final icon = IconTheme.merge(
       data: IconThemeData(color: iconColor, size: _CapsuleMetrics.iconSize),
       child: selected
           ? _ActiveDestinationIcon(dest: dest, defaultIcon: dest.selectedIcon)

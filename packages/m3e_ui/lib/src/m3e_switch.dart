@@ -120,6 +120,7 @@ class _M3eSwitchState extends State<M3eSwitch> with TickerProviderStateMixin {
     }
     final theme = Theme.of(context);
     final switchTheme = SwitchTheme.of(context);
+    final gestureSettings = MediaQuery.maybeGestureSettingsOf(context);
     final target =
         widget.materialTapTargetSize ??
         switchTheme.materialTapTargetSize ??
@@ -166,6 +167,7 @@ class _M3eSwitchState extends State<M3eSwitch> with TickerProviderStateMixin {
                       >(
                         () => TapGestureRecognizer(),
                         (recognizer) => recognizer
+                          ..gestureSettings = gestureSettings
                           ..onTapDown = (_) {
                             _pressTo(1);
                           }
@@ -180,6 +182,7 @@ class _M3eSwitchState extends State<M3eSwitch> with TickerProviderStateMixin {
                       >(
                         () => _SwitchDragRecognizer(),
                         (recognizer) => recognizer
+                          ..gestureSettings = gestureSettings
                           ..onStart = (_) {
                             _dragging = true;
                             _position.stop();
@@ -331,12 +334,22 @@ class M3eSwitchListTile extends StatelessWidget {
     required this.title,
     this.subtitle,
     this.secondary,
+    this.dense,
+    this.contentPadding,
+    this.controlAffinity,
+    this.shape,
+    this.visualDensity,
   });
   final bool value;
   final ValueChanged<bool>? onChanged;
   final Widget title;
   final Widget? subtitle;
   final Widget? secondary;
+  final bool? dense;
+  final EdgeInsetsGeometry? contentPadding;
+  final ListTileControlAffinity? controlAffinity;
+  final ShapeBorder? shape;
+  final VisualDensity? visualDensity;
 
   @override
   Widget build(BuildContext context) {
@@ -347,6 +360,11 @@ class M3eSwitchListTile extends StatelessWidget {
         title: title,
         subtitle: subtitle,
         secondary: secondary,
+        dense: dense,
+        contentPadding: contentPadding,
+        controlAffinity: controlAffinity,
+        shape: shape,
+        visualDensity: visualDensity,
       );
     }
     final control = ExcludeFocus(
@@ -356,15 +374,19 @@ class M3eSwitchListTile extends StatelessWidget {
         materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
       ),
     );
-    final leading =
-        ListTileTheme.of(context).controlAffinity ==
-        ListTileControlAffinity.leading;
+    final effectiveAffinity =
+        controlAffinity ?? ListTileTheme.of(context).controlAffinity;
+    final leading = effectiveAffinity == ListTileControlAffinity.leading;
     return MergeSemantics(
       child: ListTile(
         leading: leading ? control : secondary,
         trailing: leading ? secondary : control,
         title: title,
         subtitle: subtitle,
+        dense: dense,
+        contentPadding: contentPadding,
+        shape: shape,
+        visualDensity: visualDensity,
         enabled: onChanged != null,
         onTap: onChanged == null ? null : () => onChanged!(!value),
       ),

@@ -19,7 +19,6 @@ import '../../utils/blocked_user_filter.dart';
 import '../common/error_view.dart';
 import '../common/predictive_back_overlay_handler.dart';
 import '../layout/master_detail_layout.dart';
-import '../topic/category_drawer.dart' show CategoryDrawerHost;
 import 'notification_item.dart';
 import 'notification_list_skeleton.dart';
 
@@ -140,12 +139,11 @@ class _SidebarNotificationPanelState
       reverseCurve: Curves.easeInCubic,
     );
     _predictiveBackHandler = PredictiveBackOverlayHandler(
-      // 分类抽屉在 Stack 里盖在本面板之上,两者同开时手势归抽屉,
-      // 这里让位(见 PredictiveBackOverlayHandler 的互斥说明)。
+      // 低于分类抽屉（order: 20），同开时由仲裁器自动让抽屉认领。
+      order: 10,
       isEnabled: () =>
           (ModalRoute.of(context)?.isCurrent ?? false) &&
-          NotificationQuickPanel.isVisible &&
-          !CategoryDrawerHost.isOpen,
+          NotificationQuickPanel.isVisible,
       onStart: _onPredictiveBackStart,
       onUpdate: _onPredictiveBackUpdate,
       onCancel: _onPredictiveBackCancel,
@@ -706,11 +704,17 @@ class _NotificationBodyState extends ConsumerState<_NotificationBody>
           .read(notificationPanelTabProvider.notifier)
           .select(NotificationPanelTab.values[_tabController.index]);
     });
+    final hadCachedRecent = ref.read(recentNotificationsProvider.exists);
     Future.microtask(() {
+      if (!mounted) return;
       ref
           .read(notificationPanelTabProvider.notifier)
           .select(NotificationPanelTab.all);
-      ref.invalidate(recentNotificationsProvider);
+      // 首次打开面板时，首帧 ref.watch(recentNotificationsProvider) 已触发首次加载，
+      // 仅在已有缓存且当前不在加载中时刷新，避免 10ms 内连发两次 GET /notifications。
+      if (hadCachedRecent && !ref.read(recentNotificationsProvider).isLoading) {
+        ref.invalidate(recentNotificationsProvider);
+      }
     });
   }
 
@@ -764,7 +768,7 @@ class _NotificationBodyState extends ConsumerState<_NotificationBody>
             ],
           ),
           Expanded(
-            child: TabBarView(
+            child: DirectionalTabBarView(
               controller: _tabController,
               children: [
                 for (final tab in NotificationPanelTab.values)

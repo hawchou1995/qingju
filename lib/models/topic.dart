@@ -1259,6 +1259,7 @@ class Post {
     int? bookmarkId,
     String? bookmarkName,
     DateTime? bookmarkReminderAt,
+    bool clearBookmarkId = false,
     bool clearBookmarkName = false,
     bool clearBookmarkReminderAt = false,
     bool? read,
@@ -1346,7 +1347,7 @@ class Post {
       canRecover: canRecover ?? this.canRecover,
       canWiki: canWiki ?? this.canWiki,
       bookmarked: bookmarked ?? this.bookmarked,
-      bookmarkId: bookmarkId ?? this.bookmarkId,
+      bookmarkId: clearBookmarkId ? null : (bookmarkId ?? this.bookmarkId),
       bookmarkName: clearBookmarkName
           ? null
           : (bookmarkName ?? this.bookmarkName),
@@ -1945,6 +1946,8 @@ class TopicDetail {
   /// stream 位置 → 日期的稀疏查找表，进度与时间线据此显示任意位置的日期
   final TopicTimelineLookup timelineLookup;
   final int highestPostNumber; // 最高帖子编号（含小动作楼层，标记未读回退用）
+  /// 服务端生成 TopicView 快照前记录的 `/topic/:id` 频道位点，用于无缝衔接 MessageBus
+  final int? messageBusLastId;
   final int slowModeSeconds;
   final TopicTimer? topicTimer;
   final int visibilityReasonId;
@@ -2085,6 +2088,7 @@ class TopicDetail {
     this.lastReadPostId,
     this.timelineLookup = TopicTimelineLookup.empty,
     this.highestPostNumber = 0,
+    this.messageBusLastId,
     this.slowModeSeconds = 0,
     this.topicTimer,
     this.visibilityReasonId = 99,
@@ -2301,6 +2305,7 @@ class TopicDetail {
         DateTime.now(),
       ),
       highestPostNumber: json['highest_post_number'] as int? ?? 0,
+      messageBusLastId: (json['message_bus_last_id'] as num?)?.toInt(),
       slowModeSeconds: json['slow_mode_seconds'] as int? ?? 0,
       visibilityReasonId: json['visibility_reason_id'] as int? ?? 99,
       isWarning: json['is_warning'] == true,
@@ -2462,6 +2467,7 @@ class TopicDetail {
     int? lastReadPostId,
     TopicTimelineLookup? timelineLookup,
     int? highestPostNumber,
+    int? messageBusLastId,
     int? slowModeSeconds,
     TopicTimer? topicTimer,
     bool clearTopicTimer = false,
@@ -2527,6 +2533,7 @@ class TopicDetail {
       lastReadPostId: lastReadPostId ?? this.lastReadPostId,
       timelineLookup: timelineLookup ?? this.timelineLookup,
       highestPostNumber: highestPostNumber ?? this.highestPostNumber,
+      messageBusLastId: messageBusLastId ?? this.messageBusLastId,
       slowModeSeconds: slowModeSeconds ?? this.slowModeSeconds,
       topicTimer: clearTopicTimer ? null : (topicTimer ?? this.topicTimer),
       visibilityReasonId: visibilityReasonId ?? this.visibilityReasonId,

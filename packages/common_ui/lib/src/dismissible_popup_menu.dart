@@ -10,6 +10,7 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 
+import 'predictive_back_cupertino_transitions.dart';
 import 'route_interaction.dart';
 
 import 'ui_emphasis.dart';
@@ -657,6 +658,34 @@ class _SubmenuRoute extends PopupRoute<void>
     curve: _kSubmenuChevronOpen,
     reverseCurve: _kSubmenuClose,
   );
+
+  @override
+  Widget buildTransitions(
+    BuildContext context,
+    Animation<double> animation,
+    Animation<double> secondaryAnimation,
+    Widget child,
+  ) {
+    final size = MediaQuery.sizeOf(context);
+    final anchorRect = anchor;
+    final alignment = anchorRect != null && size.width > 0 && size.height > 0
+        ? Alignment(
+            ((anchorRect.center.dx / size.width) * 2 - 1).clamp(-1.0, 1.0),
+            ((anchorRect.center.dy / size.height) * 2 - 1).clamp(-1.0, 1.0),
+          )
+        : Alignment.center;
+    return wrapPredictiveBackForModalRoute(
+      route: this,
+      style: PredictiveBackModalStyle.dialog,
+      alignment: alignment,
+      child: super.buildTransitions(
+        context,
+        animation,
+        secondaryAnimation,
+        child,
+      ),
+    );
+  }
 
   @override
   void dispose() {
@@ -1347,6 +1376,37 @@ class _SwipeDismissiblePopupRoute<T> extends PopupRoute<T>
   Duration get reverseTransitionDuration =>
       popUpAnimationStyle?.reverseDuration ?? _kMenuCloseDuration;
 
+  @override
+  Widget buildTransitions(
+    BuildContext context,
+    Animation<double> animation,
+    Animation<double> secondaryAnimation,
+    Widget child,
+  ) {
+    final size = MediaQuery.sizeOf(context);
+    final anchorRect =
+        animationAnchorRect ??
+        anchorRectOf?.call() ??
+        position.toRect(Offset.zero & size);
+    final alignment = size.width > 0 && size.height > 0
+        ? Alignment(
+            ((anchorRect.center.dx / size.width) * 2 - 1).clamp(-1.0, 1.0),
+            ((anchorRect.center.dy / size.height) * 2 - 1).clamp(-1.0, 1.0),
+          )
+        : Alignment.center;
+    return wrapPredictiveBackForModalRoute(
+      route: this,
+      style: PredictiveBackModalStyle.dialog,
+      alignment: alignment,
+      child: super.buildTransitions(
+        context,
+        animation,
+        secondaryAnimation,
+        child,
+      ),
+    );
+  }
+
   // 关键：禁用框架自带的 barrier，改由 buildPage 中自行处理
   @override
   bool get barrierDismissible => false;
@@ -1403,21 +1463,37 @@ class _SwipeDismissiblePopupRoute<T> extends PopupRoute<T>
                 onSwipe: () => _dismissMenuChain(context),
               ),
               // 上层：菜单内容（优先接收手势事件）
-              LayoutBuilder(
-                builder: (BuildContext context, BoxConstraints constraints) {
-                  return CustomSingleChildLayout(
-                    delegate: _PopupMenuRouteLayout(
-                      position,
-                      itemSizes,
-                      selectedItemIndex,
-                      Directionality.of(context),
-                      mediaQuery.padding,
-                      DisplayFeatureSubScreen.avoidBounds(mediaQuery).toSet(),
-                    ),
-                    child: capturedThemes.wrap(menu),
-                  );
-                },
-              ),
+                LayoutBuilder(
+                  builder: (BuildContext context, BoxConstraints constraints) {
+                    // 键盘保持展开时（requestFocus: false），将 viewInsets.bottom 纳入
+                    // 底部安全区，确保菜单自动避让键盘、弹在工具栏上方不被遮挡。
+                    final layoutPadding = mediaQuery.viewInsets.bottom >
+                            mediaQuery.padding.bottom
+                        ? EdgeInsets.only(
+                            left: mediaQuery.padding.left,
+                            top: mediaQuery.padding.top,
+                            right: mediaQuery.padding.right,
+                            bottom: mediaQuery.viewInsets.bottom,
+                          )
+                        : mediaQuery.padding;
+                    final wrapped = capturedThemes.wrap(menu);
+                    return CustomSingleChildLayout(
+                      delegate: _PopupMenuRouteLayout(
+                        position,
+                        itemSizes,
+                        selectedItemIndex,
+                        Directionality.of(context),
+                        layoutPadding,
+                        DisplayFeatureSubScreen.avoidBounds(mediaQuery).toSet(),
+                      ),
+                      // requestFocus == false 时保持输入焦点不丢失，点击菜单内不触发
+                      // TextField / FluxdoEditor 的 onTapOutside 失焦收键盘。
+                      child: requestFocus == false
+                          ? TextFieldTapRegion(child: wrapped)
+                          : wrapped,
+                    );
+                  },
+                ),
             ],
           );
         },
@@ -1728,7 +1804,6 @@ class SwipeDismissiblePopupMenuButton<T> extends StatefulWidget {
 
 class _SwipeDismissiblePopupMenuButtonState<T>
     extends State<SwipeDismissiblePopupMenuButton<T>> {
-  final _anchorKey = GlobalKey();
   bool _active = false;
   int? _pointer;
   Offset _pressOrigin = Offset.zero;
@@ -1850,13 +1925,10 @@ class _SwipeDismissiblePopupMenuButtonState<T>
       routeSettings: widget.routeSettings,
       requestFocus: widget.requestFocus,
       headerActions: widget.headerActions,
-      // 入口始终绘制实时内容；菜单只读取位置来形变，避免收回时闪回旧截图。
-      anchorRectOf: () {
-        final box = _anchorKey.currentContext?.findRenderObject();
-        return mounted && box is RenderBox && box.attached && box.hasSize
-            ? box.localToGlobal(Offset.zero) & box.size
-            : null;
-      },
+      // 选项可能立即替换入口页面。退场期间只读取仍挂载的锚点，否则沿用打开位置。
+      anchorRectOf: () => button.attached && button.hasSize
+          ? button.localToGlobal(Offset.zero) & button.size
+          : null,
       pressSession: _session,
       onCompleted: () {
         if (!mounted) return;
@@ -1882,6 +1954,7 @@ class _SwipeDismissiblePopupMenuButtonState<T>
             GestureRecognizerFactoryWithHandlers<_MenuAnchorRecognizer>(
               () => _MenuAnchorRecognizer(debugOwner: this),
               (recognizer) => recognizer
+                ..gestureSettings = MediaQuery.maybeGestureSettingsOf(context)
                 ..canOpen = (() => mounted && widget.enabled && !_active)
                 ..delay = Scrollable.maybeOf(context) == null
                     ? Duration.zero
@@ -1892,7 +1965,7 @@ class _SwipeDismissiblePopupMenuButtonState<T>
                 ..onCancel = _cancelPress,
             ),
     },
-    child: RepaintBoundary(key: _anchorKey, child: _buildButton(context)),
+    child: RepaintBoundary(child: _buildButton(context)),
   );
 
   Widget _buildButton(BuildContext context) {

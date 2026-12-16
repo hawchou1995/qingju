@@ -6,6 +6,8 @@ import 'dart:convert';
 import 'package:ffi/ffi.dart';
 
 import '../../app_logger.dart';
+import '../../log/log_writer.dart';
+import '../../native/fluxdo_core_library.dart';
 import '../../network_logger.dart';
 
 /// 网络核心的 FFI 绑定：加载动态库并暴露 C 接口。
@@ -52,17 +54,35 @@ class NetCoreBindings {
   late final void Function() _initLogging;
   late final void Function(Pointer<NativeFunction<NetCoreLogCallback>>)
   _setLogCallback;
+  int Function(Pointer<NativeFunction<NetCoreLogCallback>>)? _registerLogHost;
+  void Function(int)? _unregisterLogHost;
   late final void Function(int) _setLogLevel;
 
   /// 持有当前 isolate 的回调；原生宿主必须在热重启前解除它。
-  // ignore: unused_field
   NativeCallable<NetCoreLogCallback>? _logCallback;
+  int _logHostId = 0;
+  void Function()? _verboseListener;
   late final void Function(Pointer<NativeFunction<NetCoreEventCallback>>)
   _setEventCallback;
+  int Function(Pointer<NativeFunction<NetCoreEventCallback>>)?
+  _registerEventHost;
+  void Function(int)? _unregisterEventHost;
   late final int Function(Pointer<Utf8>) _init;
+  int Function(Pointer<Utf8>)? _ensureInit;
   late final void Function() _shutdown;
   late final Pointer<Utf8> Function() _statusJson;
   late final void Function() _resetConnections;
+  void Function()? _resetNetworkState;
+  int Function()? _ipv6Available;
+
+  bool? get ipv6Available =>
+      switch (isAvailable ? _ipv6Available?.call() : null) {
+        0 => false,
+        1 => true,
+        _ => null,
+      };
+
+  void Function(Pointer<Utf8>)? _resetHostConnections;
   late final Pointer<Utf8> Function() _generateCa;
   late final void Function(Pointer<Utf8>) _freeString;
   late final void Function(Pointer<Uint8>, int) _bufferFree;
@@ -70,6 +90,10 @@ class NetCoreBindings {
   late final void Function() _clearDnsCache;
   late final int Function(Pointer<Utf8>) _setEchDnsPolicy;
   late final int Function(Pointer<Utf8>) _requestStart;
+  int Function(Pointer<Utf8>)? _pinnedRequestStart;
+  bool get supportsPinnedRequests => isAvailable && _pinnedRequestStart != null;
+  int Function(Pointer<Utf8>)? _pluginRequestStart;
+  bool get supportsPluginRequests => isAvailable && _pluginRequestStart != null;
   late final int Function(int, Pointer<Uint8>, int) _requestWrite;
   late final void Function(int) _requestFinish;
   late final void Function(int) _requestCancel;
@@ -100,6 +124,18 @@ class NetCoreBindings {
             Void Function(Pointer<NativeFunction<NetCoreLogCallback>>),
             void Function(Pointer<NativeFunction<NetCoreLogCallback>>)
           >('fluxdo_net_set_log_callback');
+      if (lib.providesSymbol('fluxdo_net_register_log_host') &&
+          lib.providesSymbol('fluxdo_net_unregister_log_host')) {
+        _registerLogHost = lib
+            .lookupFunction<
+              Uint64 Function(Pointer<NativeFunction<NetCoreLogCallback>>),
+              int Function(Pointer<NativeFunction<NetCoreLogCallback>>)
+            >('fluxdo_net_register_log_host');
+        _unregisterLogHost = lib
+            .lookupFunction<Void Function(Uint64), void Function(int)>(
+              'fluxdo_net_unregister_log_host',
+            );
+      }
       _setLogLevel = lib
           .lookupFunction<Void Function(Uint8), void Function(int)>(
             'fluxdo_net_set_log_level',
@@ -109,11 +145,30 @@ class NetCoreBindings {
             Void Function(Pointer<NativeFunction<NetCoreEventCallback>>),
             void Function(Pointer<NativeFunction<NetCoreEventCallback>>)
           >('fluxdo_net_set_event_callback');
+      if (lib.providesSymbol('fluxdo_net_register_event_host') &&
+          lib.providesSymbol('fluxdo_net_unregister_event_host')) {
+        _registerEventHost = lib
+            .lookupFunction<
+              Uint64 Function(Pointer<NativeFunction<NetCoreEventCallback>>),
+              int Function(Pointer<NativeFunction<NetCoreEventCallback>>)
+            >('fluxdo_net_register_event_host');
+        _unregisterEventHost = lib
+            .lookupFunction<Void Function(Uint64), void Function(int)>(
+              'fluxdo_net_unregister_event_host',
+            );
+      }
       _init = lib
           .lookupFunction<
             Int32 Function(Pointer<Utf8>),
             int Function(Pointer<Utf8>)
           >('fluxdo_net_init');
+      if (lib.providesSymbol('fluxdo_net_ensure_init')) {
+        _ensureInit = lib
+            .lookupFunction<
+              Int32 Function(Pointer<Utf8>),
+              int Function(Pointer<Utf8>)
+            >('fluxdo_net_ensure_init');
+      }
       _shutdown = lib.lookupFunction<Void Function(), void Function()>(
         'fluxdo_net_shutdown',
       );
@@ -124,6 +179,24 @@ class NetCoreBindings {
       _resetConnections = lib.lookupFunction<Void Function(), void Function()>(
         'fluxdo_net_reset_connections',
       );
+      if (lib.providesSymbol('fluxdo_net_ipv6_available')) {
+        _ipv6Available = lib.lookupFunction<Int32 Function(), int Function()>(
+          'fluxdo_net_ipv6_available',
+        );
+      }
+      if (lib.providesSymbol('fluxdo_net_reset_network_state')) {
+        _resetNetworkState = lib
+            .lookupFunction<Void Function(), void Function()>(
+              'fluxdo_net_reset_network_state',
+            );
+      }
+      if (lib.providesSymbol('fluxdo_net_reset_host_connections')) {
+        _resetHostConnections = lib
+            .lookupFunction<
+              Void Function(Pointer<Utf8>),
+              void Function(Pointer<Utf8>)
+            >('fluxdo_net_reset_host_connections');
+      }
       _generateCa = lib
           .lookupFunction<Pointer<Utf8> Function(), Pointer<Utf8> Function()>(
             'fluxdo_net_generate_ca',
@@ -155,6 +228,20 @@ class NetCoreBindings {
             Uint64 Function(Pointer<Utf8>),
             int Function(Pointer<Utf8>)
           >('fluxdo_net_request_start');
+      if (lib.providesSymbol('fluxdo_net_pinned_request_start')) {
+        _pinnedRequestStart = lib
+            .lookupFunction<
+              Uint64 Function(Pointer<Utf8>),
+              int Function(Pointer<Utf8>)
+            >('fluxdo_net_pinned_request_start');
+      }
+      if (lib.providesSymbol('fluxdo_net_plugin_request_start')) {
+        _pluginRequestStart = lib
+            .lookupFunction<
+              Uint64 Function(Pointer<Utf8>),
+              int Function(Pointer<Utf8>)
+            >('fluxdo_net_plugin_request_start');
+      }
       _requestWrite = lib
           .lookupFunction<
             Int32 Function(Uint64, Pointer<Uint8>, Size),
@@ -176,8 +263,9 @@ class NetCoreBindings {
           .lookupFunction<Void Function(Uint64), void Function(int)>(
             'fluxdo_net_request_resume',
           );
-      // 先接好日志出口再初始化：启动阶段的日志也要进应用日志
-      _bindLogging();
+      // 先接好日志出口再初始化：仅在已初始化落盘日志的 isolate 绑定，
+      // 避免后台短任务 isolate 抢占日志回调或在退出后遗留死回调。
+      _bindLoggingIfReady();
       _initLogging();
       if (Platform.isAndroid && !_initAndroidContext(lib)) {
         return false;
@@ -190,15 +278,52 @@ class NetCoreBindings {
     }
   }
 
+  /// 当前 isolate 完成 [LogWriter.init] 后补绑核心日志出口（幂等）。
+  void ensureLoggingBound() {
+    if (!_initialized) return;
+    _bindLoggingIfReady();
+  }
+
   /// 核心日志转进应用日志（type: network），级别跟随详细日志开关：
   /// 平时只收 info 及以上，开发者模式下连 debug（逐请求耗时等）一起收。
-  void _bindLogging() {
+  void _bindLoggingIfReady() {
+    if (_logCallback != null || !LogWriter.isInitialized) return;
     final callback = NativeCallable<NetCoreLogCallback>.listener(_onLog);
-    _setLogCallback(callback.nativeFunction);
+    final registerLogHost = _registerLogHost;
+    if (registerLogHost != null) {
+      final hostId = registerLogHost(callback.nativeFunction);
+      if (hostId == 0) {
+        callback.close();
+        return;
+      }
+      _logHostId = hostId;
+    } else {
+      _logHostId = 0;
+      _setLogCallback(callback.nativeFunction);
+    }
     _logCallback = callback;
     void syncLevel() => _setLogLevel(AppLogger.verboseNotifier.value ? 4 : 3);
+    _verboseListener = syncLevel;
     syncLevel();
     AppLogger.verboseNotifier.addListener(syncLevel);
+  }
+
+  /// 释放当前 isolate 注册的核心日志回调，不影响同进程其他 isolate。
+  void releaseLogHost() {
+    final callback = _logCallback;
+    final hostId = _logHostId;
+    final listener = _verboseListener;
+    if (listener != null) {
+      AppLogger.verboseNotifier.removeListener(listener);
+      _verboseListener = null;
+    }
+    if (callback == null) return;
+    _logCallback = null;
+    _logHostId = 0;
+    if (hostId != 0 && _unregisterLogHost != null) {
+      _unregisterLogHost!(hostId);
+    }
+    callback.close();
   }
 
   static void _onLog(int level, Pointer<Uint8> ptr, int length) {
@@ -254,16 +379,52 @@ class NetCoreBindings {
   /// [requestWrite] 的返回值：核心的请求体缓冲已满，稍后重试。
   static const int writeWouldBlock = 1;
 
+  bool get supportsEventHosts =>
+      isAvailable && _registerEventHost != null && _unregisterEventHost != null;
+
+  int registerEventHost(
+    Pointer<NativeFunction<NetCoreEventCallback>> callback,
+  ) {
+    final register = _registerEventHost;
+    return register == null ? 0 : register(callback);
+  }
+
+  void unregisterEventHost(int hostId) {
+    if (hostId == 0) return;
+    _unregisterEventHost?.call(hostId);
+  }
+
   void setEventCallback(
     Pointer<NativeFunction<NetCoreEventCallback>> callback,
   ) => _setEventCallback(callback);
 
-  /// 启动核心，返回本地监听端口；-1 表示失败。
+  /// 启动（或强制重启）核心，返回本地监听端口；-1 表示失败。
   int start(String configJson) => _withUtf8(configJson, _init);
+
+  /// 确保核心按给定配置运行；同进程已有等价配置的核心在运行时直接复用。
+  int ensureStart(String configJson) =>
+      _withUtf8(configJson, _ensureInit ?? _init);
 
   void shutdown() => _shutdown();
 
-  void resetConnections() => _resetConnections();
+  void resetConnections({bool clearRouteHistory = false}) {
+    if (clearRouteHistory) {
+      final resetNetworkState = _resetNetworkState;
+      if (resetNetworkState != null) {
+        resetNetworkState();
+        return;
+      }
+    }
+    _resetConnections();
+  }
+
+  /// 仅驱逐指定站点的池化连接；若旧版原生库尚无此符号则返回 false（不退化为全局清池）。
+  bool resetHostConnections(String host) {
+    final reset = _resetHostConnections;
+    if (reset == null) return false;
+    _withUtf8(host, reset);
+    return true;
+  }
 
   String? statusJson() => _takeString(_statusJson());
 
@@ -277,6 +438,16 @@ class NetCoreBindings {
       _withUtf8(policyJson, _setEchDnsPolicy);
 
   int requestStart(String metaJson) => _withUtf8(metaJson, _requestStart);
+
+  int pinnedRequestStart(String metaJson) {
+    final start = _pinnedRequestStart;
+    return start == null ? 0 : _withUtf8(metaJson, start);
+  }
+
+  int pluginRequestStart(String metaJson) {
+    final start = _pluginRequestStart;
+    return start == null ? 0 : _withUtf8(metaJson, start);
+  }
 
   int requestWrite(int id, Pointer<Uint8> data, int length) =>
       _requestWrite(id, data, length);
@@ -311,90 +482,12 @@ class NetCoreBindings {
   }
 
   DynamicLibrary? _loadLibrary() {
-    try {
-      if (Platform.isIOS) {
-        // iOS 静态链接进主程序
-        return DynamicLibrary.process();
-      }
-      if (Platform.isAndroid) {
-        return DynamicLibrary.open('libfluxdo_net.so');
-      }
-      if (Platform.isMacOS) {
-        // Runner 在启动 Dart 前加载并固定持有网络库。热重启不能再次按路径打开：
-        // 开发构建可能已替换该路径的文件，dyld 会加载出另一份静态状态。
-        final process = DynamicLibrary.process();
-        if (process.providesSymbol('fluxdo_net_init')) {
-          NetworkLogger.log('[Core] 复用 macOS 原生宿主持有的网络核心');
-          return process;
-        }
-        // flutter_tester 没有 Runner；真实 FFI 测试仍自行加载本机编译产物。
-        if (Platform.environment['FLUTTER_TEST'] == 'true') {
-          return _loadBundled(
-            'libfluxdo_net.dylib',
-            bundleDirs: const ['../Frameworks', '../Resources/native'],
-            sourceDirs: const ['macos/Runner/native'],
-          );
-        }
-        _recordInitError('macOS 原生宿主未加载网络核心，请完整停止并重新运行应用');
-        return null;
-      }
-      if (Platform.isWindows) {
-        return _loadBundled(
-          'fluxdo_net.dll',
-          bundleDirs: const ['native'],
-          sourceDirs: const ['windows/runner/native'],
-        );
-      }
-      if (Platform.isLinux) {
-        return _loadBundled(
-          'libfluxdo_net.so',
-          // linux/CMakeLists.txt 把 runner/native/ 装到 bundle 的 native/ 下
-          bundleDirs: const ['native'],
-          sourceDirs: const ['linux/runner/native'],
-        );
-      }
-    } catch (e) {
-      _recordInitError('加载网络核心失败: $e');
-    }
-    return null;
-  }
-
-  /// 按候选目录找库。
-  ///
-  /// [bundleDirs] 相对可执行文件，是随包安装的位置；[sourceDirs] 与
-  /// `core/net_core/target` 相对项目根，供 `flutter run` 的开发构建使用。
-  DynamicLibrary _loadBundled(
-    String libName, {
-    required List<String> bundleDirs,
-    required List<String> sourceDirs,
-  }) {
-    final execDir = File(Platform.resolvedExecutable).parent.path;
-    final roots = <String>[
-      ?_projectRootFromBuildPath(Platform.resolvedExecutable),
-      Directory.current.path,
-    ];
-    final candidates = <String>[
-      for (final dir in bundleDirs) '$execDir/$dir/$libName',
-      for (final root in roots) ...[
-        for (final dir in sourceDirs) '$root/$dir/$libName',
-        '$root/core/net_core/target/release/$libName',
-        '$root/core/net_core/target/debug/$libName',
-      ],
-    ];
-    for (final path in candidates) {
-      if (File(path).existsSync()) {
-        NetworkLogger.log('[Core] 加载网络核心: $path');
-        return DynamicLibrary.open(path);
-      }
-    }
-    // 交给系统搜索路径
-    return DynamicLibrary.open(libName);
-  }
-
-  String? _projectRootFromBuildPath(String execPath) {
-    final normalized = execPath.replaceAll('\\', '/');
-    final buildIndex = normalized.indexOf('/build/');
-    return buildIndex > 0 ? normalized.substring(0, buildIndex) : null;
+    return FluxdoCoreLibrary.open(
+      requiredSymbol: 'fluxdo_net_init',
+      strictMacOsHost: true,
+      onLog: NetworkLogger.log,
+      onError: _recordInitError,
+    );
   }
 }
 

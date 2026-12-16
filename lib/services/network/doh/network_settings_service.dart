@@ -20,9 +20,15 @@ import '../fingerprint/fingerprint_template_service.dart';
 import '../fingerprint/fingerprint_presets.dart';
 import '../proxy/proxy_settings_service.dart';
 import '../system_proxy_service.dart';
+import '../webview/webview_adapter_settings_service.dart';
 import '../../windows_webview_environment_service.dart';
 import 'doh_resolver.dart';
 import 'ech_dns_policy.dart';
+import 'ip_preference.dart';
+
+export 'ip_preference.dart' show IpPreference;
+
+enum _WebViewProxyMode { none, mitm, siteTunnel }
 
 class NetworkSettings {
   const NetworkSettings({
@@ -31,10 +37,12 @@ class NetworkSettings {
     this.echServerUrl,
     required this.customServers,
     required this.proxyPort,
-    this.preferIPv6 = false,
+    this.ipPreference = IpPreference.auto,
     this.fingerprintPreset = FingerprintPreset.automatic,
     this.serverIp,
     this.echDnsPolicy = const EchDnsPolicy(),
+    this.webViewSiteTunnelEnabled = false,
+    this.allowUncalibratedHttp3 = false,
   });
 
   final bool dohEnabled;
@@ -50,13 +58,20 @@ class NetworkSettings {
   /// 代理端口（Rust 代理统一处理 DOH + ECH）
   final int? proxyPort;
 
-  /// 优先使用 IPv6
-  final bool preferIPv6;
+  /// 所有核心出站连接的地址族策略
+  final IpPreference ipPreference;
 
   /// 全局 server IP（指定后跳过 DNS 解析直接连接）
   final String? serverIp;
 
   final EchDnsPolicy echDnsPolicy;
+
+  /// 仅将主站 HTTPS 经核心本地 TCP 隧道转发（不解密 TLS），使 WebView 与核心
+  /// 统一使用 HTTP/2 与相同出口，缓解部分节点因 H3/H2 协议分裂导致过盾失败。
+  final bool webViewSiteTunnelEnabled;
+
+  /// 无 H3/QUIC 模板时仍允许网络核心使用默认 QUIC 参数尝试 HTTP/3（与主站协议对齐互斥）。
+  final bool allowUncalibratedHttp3;
 
   NetworkSettings copyWith({
     bool? dohEnabled,
@@ -65,9 +80,11 @@ class NetworkSettings {
     String? Function()? echServerUrl,
     List<DohServer>? customServers,
     int? proxyPort,
-    bool? preferIPv6,
+    IpPreference? ipPreference,
     String? Function()? serverIp,
     EchDnsPolicy? echDnsPolicy,
+    bool? webViewSiteTunnelEnabled,
+    bool? allowUncalibratedHttp3,
   }) {
     return NetworkSettings(
       dohEnabled: dohEnabled ?? this.dohEnabled,
@@ -76,9 +93,13 @@ class NetworkSettings {
       echServerUrl: echServerUrl != null ? echServerUrl() : this.echServerUrl,
       customServers: customServers ?? this.customServers,
       proxyPort: proxyPort ?? this.proxyPort,
-      preferIPv6: preferIPv6 ?? this.preferIPv6,
+      ipPreference: ipPreference ?? this.ipPreference,
       serverIp: serverIp != null ? serverIp() : this.serverIp,
       echDnsPolicy: echDnsPolicy ?? this.echDnsPolicy,
+      webViewSiteTunnelEnabled:
+          webViewSiteTunnelEnabled ?? this.webViewSiteTunnelEnabled,
+      allowUncalibratedHttp3:
+          allowUncalibratedHttp3 ?? this.allowUncalibratedHttp3,
     );
   }
 }
@@ -117,7 +138,9 @@ class DohServer {
 }
 
 class NetworkSettingsService {
-  NetworkSettingsService._internal() {
+  NetworkSettingsService._internal()
+    : _coreService = NetCoreService.instance,
+      _testEnsureCaReady = null {
     _proxyService.notifier.addListener(_handleProxySettingsChanged);
     SystemProxyService.instance.version.addListener(_handleSystemProxyChanged);
     FingerprintTemplateService.instance.templateReady.addListener(
@@ -126,11 +149,80 @@ class NetworkSettingsService {
     FingerprintTemplateService.instance.calibrationRevision.addListener(
       _refreshTemplateStatus,
     );
+    WebViewAdapterSettingsService.instance.effectiveNotifier.addListener(
+      _handleWebViewCompatChanged,
+    );
+  }
+
+  @visibleForTesting
+  NetworkSettingsService.forTesting({
+    required this._coreService,
+    Future<bool> Function()? ensureCaReady,
+    bool attachListeners = false,
+  }) : _testEnsureCaReady = ensureCaReady {
+    if (attachListeners) {
+      _attachedTestListeners = true;
+      _proxyService.notifier.addListener(_handleProxySettingsChanged);
+      FingerprintTemplateService.instance.templateReady.addListener(
+        _refreshTemplateStatus,
+      );
+      FingerprintTemplateService.instance.calibrationRevision.addListener(
+        _refreshTemplateStatus,
+      );
+    }
+  }
+
+  final Future<bool> Function()? _testEnsureCaReady;
+  bool _attachedTestListeners = false;
+  bool _startupDeferringEnvironment = false;
+
+  bool get _isDeferringWebViewEnvironment =>
+      _startupDeferringEnvironment ||
+      WindowsWebViewEnvironmentService.instance.isStartupProxyDecisionPending;
+
+  @visibleForTesting
+  void disposeForTesting() {
+    _applyDebounce?.cancel();
+    _applyDebounce = null;
+    if (_attachedTestListeners) {
+      _attachedTestListeners = false;
+      _proxyService.notifier.removeListener(_handleProxySettingsChanged);
+      FingerprintTemplateService.instance.templateReady.removeListener(
+        _refreshTemplateStatus,
+      );
+      FingerprintTemplateService.instance.calibrationRevision.removeListener(
+        _refreshTemplateStatus,
+      );
+    }
   }
 
   void _refreshTemplateStatus() {
-    _coreService.refreshStatus();
+    unawaited(_refreshTemplateStatusAsync());
+  }
+
+  Future<void> _refreshTemplateStatusAsync() async {
+    await _coreService.refreshStatusAsync();
+    if (!_needsWebViewMitm && _coreService.isRunning) {
+      final defer = _isDeferringWebViewEnvironment;
+      unawaited(
+        _syncWebViewProxyState(
+          waitForEnvironment: !defer,
+          autoStartEnvironment: !defer,
+        ),
+      );
+    }
     _touch();
+  }
+
+  void _handleWebViewCompatChanged() {
+    if (_prefs == null || _needsWebViewMitm || !_coreService.isRunning) return;
+    final defer = _isDeferringWebViewEnvironment;
+    unawaited(
+      _syncWebViewProxyState(
+        waitForEnvironment: !defer,
+        autoStartEnvironment: !defer,
+      ),
+    );
   }
 
   static final NetworkSettingsService instance =
@@ -140,10 +232,49 @@ class NetworkSettingsService {
   static const _dohSelectedKey = 'doh_selected';
   static const _dohCustomKey = 'doh_custom';
   static const _proxyPortKey = 'doh_proxy_port';
-  static const _preferIPv6Key = 'doh_prefer_ipv6';
+  static const _ipPreferenceKey = 'network_ip_preference';
+
+  static Future<IpPreference> readIpPreference(SharedPreferences prefs) async {
+    final stored = prefs.getString(_ipPreferenceKey);
+    if (stored != null) return IpPreference.decode(stored);
+    final migrated = prefs.getBool('doh_prefer_ipv6') == true
+        ? IpPreference.preferIpv6
+        : IpPreference.auto;
+    await prefs.setString(_ipPreferenceKey, migrated.storageValue);
+    return migrated;
+  }
   static const _serverIpKey = 'doh_server_ip';
   static const _echServerKey = 'doh_ech_server';
   static const _echDnsPolicyKey = 'doh_ech_dns_policy';
+  static const webViewSiteTunnelKey = 'webview_site_tunnel_enabled';
+  static const allowUncalibratedHttp3Key = 'network_allow_uncalibrated_http3';
+
+  /// 计算「对齐主站传输协议（H2）」与「无模板强制开启 HTTP/3」的互斥结果。
+  @visibleForTesting
+  static ({bool siteTunnel, bool allowUncalibratedHttp3})
+  resolveMutualExclusiveProtocol({
+    required bool currentSiteTunnel,
+    required bool currentAllowUncalibratedHttp3,
+    bool? nextSiteTunnel,
+    bool? nextAllowUncalibratedHttp3,
+  }) {
+    var siteTunnel = nextSiteTunnel ?? currentSiteTunnel;
+    var forceH3 = nextAllowUncalibratedHttp3 ?? currentAllowUncalibratedHttp3;
+    if (nextSiteTunnel == true) {
+      forceH3 = false;
+    } else if (nextAllowUncalibratedHttp3 == true) {
+      siteTunnel = false;
+    } else if (siteTunnel && forceH3) {
+      // 防御性归一：历史异常同时开启时保留更稳妥的主站协议对齐。
+      forceH3 = false;
+    }
+    return (siteTunnel: siteTunnel, allowUncalibratedHttp3: forceH3);
+  }
+
+  /// 当前平台是否支持仅对主站域名启用零 MITM 的本地 TCP 隧道。
+  /// Windows 已有独立 H3 校准环境；Linux WebKitGTK 默认不启用 H3。
+  static bool get supportsWebViewSiteTunnel =>
+      Platform.isAndroid || Platform.isIOS || Platform.isMacOS;
 
   final ValueNotifier<NetworkSettings> notifier = ValueNotifier(
     NetworkSettings(
@@ -155,7 +286,7 @@ class NetworkSettingsService {
   );
 
   /// 网络核心：dio 的网络栈，同时为 WebView 提供本地监听与指纹采样
-  final NetCoreService _coreService = NetCoreService.instance;
+  final NetCoreService _coreService;
   final ProxySettingsService _proxyService = ProxySettingsService.instance;
 
   /// DNS 缓存条目数（设置页展示）
@@ -203,7 +334,10 @@ class NetworkSettingsService {
 
   static const fingerprintPresetKey = 'network_fingerprint_preset';
 
-  Future<void> initialize(SharedPreferences prefs) async {
+  Future<void> initialize(
+    SharedPreferences prefs, {
+    bool deferWebViewEnvironmentStart = false,
+  }) async {
     if (_prefs != null) return;
     _prefs = prefs;
     final dohEnabled = prefs.getBool(_dohEnabledKey) ?? false;
@@ -213,7 +347,7 @@ class NetworkSettingsService {
     final custom = _decodeServers(customRaw);
     final proxyPort = prefs.getInt(_proxyPortKey);
     await prefs.remove('doh_multi_ip');
-    final preferIPv6 = prefs.getBool(_preferIPv6Key) ?? false;
+    final ipPreference = await readIpPreference(prefs);
     final serverIp = prefs.getString(_serverIpKey);
     final echServer = prefs.getString(_echServerKey);
     var echDnsPolicy = const EchDnsPolicy();
@@ -228,6 +362,18 @@ class NetworkSettingsService {
       // 旧配置损坏时恢复默认规则。
     }
     final resolvedSelected = _resolveSelected(selected, custom);
+    final rawSiteTunnel = prefs.getBool(webViewSiteTunnelKey) ?? false;
+    final rawForceH3 = prefs.getBool(allowUncalibratedHttp3Key) ?? false;
+    final resolvedProtocol = resolveMutualExclusiveProtocol(
+      currentSiteTunnel: rawSiteTunnel,
+      currentAllowUncalibratedHttp3: rawForceH3,
+    );
+    if (resolvedProtocol.allowUncalibratedHttp3 != rawForceH3) {
+      await prefs.setBool(
+        allowUncalibratedHttp3Key,
+        resolvedProtocol.allowUncalibratedHttp3,
+      );
+    }
     notifier.value = NetworkSettings(
       dohEnabled: dohEnabled,
       fingerprintPreset: FingerprintPreset.normalize(
@@ -237,20 +383,30 @@ class NetworkSettingsService {
       echServerUrl: echServer,
       customServers: custom,
       proxyPort: proxyPort,
-      preferIPv6: preferIPv6,
+      ipPreference: ipPreference,
       serverIp: serverIp,
       echDnsPolicy: echDnsPolicy,
+      webViewSiteTunnelEnabled: resolvedProtocol.siteTunnel,
+      allowUncalibratedHttp3: resolvedProtocol.allowUncalibratedHttp3,
     );
     _resolver = DohResolver(
       serverUrl: notifier.value.selectedServerUrl,
       bootstrapIps: _getBootstrapIps(notifier.value.selectedServerUrl),
-      preferIPv6: preferIPv6,
+      ipPreference: ipPreference,
       echDnsPolicy: echDnsPolicy,
     );
     _coreService.configureEchDnsPolicy(echDnsPolicy);
-    await _applyProxyState();
-    await refreshDnsCacheStats();
-    _touch();
+    _startupDeferringEnvironment = deferWebViewEnvironmentStart;
+    try {
+      await _applyProxyState(
+        deferWebViewEnvironment: true,
+        autoStartWebViewEnvironment: !deferWebViewEnvironmentStart,
+      );
+      await refreshDnsCacheStats();
+      _touch();
+    } finally {
+      _startupDeferringEnvironment = false;
+    }
   }
 
   Future<void> setFingerprintPreset(String value) async {
@@ -275,15 +431,153 @@ class NetworkSettingsService {
     _touch();
   }
 
-  Future<void> setDohEnabled(bool enabled) async {
+  Future<void> setDohEnabled(
+    bool enabled, {
+    bool deferWebViewEnvironment = false,
+    bool autoStartWebViewEnvironment = true,
+  }) async {
     final prefs = _prefs;
     if (prefs == null) return;
-    _beginApply();
+    if (!deferWebViewEnvironment) {
+      _beginApply();
+    }
     notifier.value = notifier.value.copyWith(dohEnabled: enabled);
     if (!enabled && _lastStartFailed) {
       _setStartFailed(false);
     }
     await prefs.setBool(_dohEnabledKey, enabled);
+    await _applyProxyState(
+      deferWebViewEnvironment: deferWebViewEnvironment,
+      autoStartWebViewEnvironment: autoStartWebViewEnvironment,
+    );
+    _touch();
+  }
+
+  /// 开关「对齐主站传输协议」（仅对主站 HTTPS 挂零 MITM 的本地 TCP 隧道）。
+  ///
+  /// 与 [setAllowUncalibratedHttp3] 自动互斥：开启时若已启用强制 HTTP/3，会自动将其关闭。
+  /// 返回 false 表示当前设备 WebView/系统版本不支持按域名代理覆盖，未开启。
+  Future<bool> setWebViewSiteTunnelEnabled(bool enabled) async {
+    final prefs = _prefs;
+    if (prefs == null) return false;
+    if (enabled && !await _isSiteTunnelPlatformSupported()) {
+      NetworkLogger.log(
+        '[WebView] 当前平台/WebView 不支持按域名协议对齐隧道，忽略开启',
+        level: 'warning',
+      );
+      return false;
+    }
+    final previousSiteTunnel = current.webViewSiteTunnelEnabled;
+    final previousForceH3 = current.allowUncalibratedHttp3;
+    final next = resolveMutualExclusiveProtocol(
+      currentSiteTunnel: previousSiteTunnel,
+      currentAllowUncalibratedHttp3: previousForceH3,
+      nextSiteTunnel: enabled,
+    );
+    if (previousSiteTunnel == next.siteTunnel &&
+        previousForceH3 == next.allowUncalibratedHttp3) {
+      await _syncWebViewProxyState();
+      return true;
+    }
+    final forceH3Changed = previousForceH3 != next.allowUncalibratedHttp3;
+    await prefs.setBool(webViewSiteTunnelKey, next.siteTunnel);
+    if (forceH3Changed) {
+      await prefs.setBool(
+        allowUncalibratedHttp3Key,
+        next.allowUncalibratedHttp3,
+      );
+    }
+    notifier.value = current.copyWith(
+      webViewSiteTunnelEnabled: next.siteTunnel,
+      allowUncalibratedHttp3: next.allowUncalibratedHttp3,
+    );
+    if (previousSiteTunnel != next.siteTunnel) {
+      LogWriter.instance.write({
+        'type': 'settings',
+        'event': 'network_setting_changed',
+        'setting': webViewSiteTunnelKey,
+        'previousValue': previousSiteTunnel,
+        'value': next.siteTunnel,
+        'persistent': true,
+      });
+    }
+    if (forceH3Changed) {
+      LogWriter.instance.write({
+        'type': 'settings',
+        'event': 'network_setting_changed',
+        'setting': allowUncalibratedHttp3Key,
+        'previousValue': previousForceH3,
+        'value': next.allowUncalibratedHttp3,
+        'persistent': true,
+      });
+      _beginApply();
+      await _applyProxyState();
+    } else {
+      await _syncWebViewProxyState();
+    }
+    if (_coreService.isRunning) {
+      final baseHost = Uri.parse(AppConstants.baseUrl).host;
+      final reason = next.siteTunnel ? '开启 WebView 主站共用出口' : '关闭 WebView 主站共用出口';
+      if (baseHost.isNotEmpty) {
+        _coreService.resetHostConnections(baseHost, reason: reason);
+      }
+      for (final extraHost in siteTunnelExtraDomains) {
+        if (extraHost != baseHost.toLowerCase()) {
+          _coreService.resetHostConnections(extraHost, reason: reason);
+        }
+      }
+    }
+    _touch();
+    return true;
+  }
+
+  /// 开关网络核心「无模板时强制开启 HTTP/3」。
+  ///
+  /// 与 [setWebViewSiteTunnelEnabled] 自动互斥：开启时自动关闭主站协议对齐。
+  Future<void> setAllowUncalibratedHttp3(bool enabled) async {
+    final prefs = _prefs;
+    if (prefs == null) return;
+    final previousForceH3 = current.allowUncalibratedHttp3;
+    final previousSiteTunnel = current.webViewSiteTunnelEnabled;
+    final next = resolveMutualExclusiveProtocol(
+      currentSiteTunnel: previousSiteTunnel,
+      currentAllowUncalibratedHttp3: previousForceH3,
+      nextAllowUncalibratedHttp3: enabled,
+    );
+    if (previousForceH3 == next.allowUncalibratedHttp3 &&
+        previousSiteTunnel == next.siteTunnel) {
+      return;
+    }
+    final siteTunnelChanged = previousSiteTunnel != next.siteTunnel;
+    await prefs.setBool(allowUncalibratedHttp3Key, next.allowUncalibratedHttp3);
+    if (siteTunnelChanged) {
+      await prefs.setBool(webViewSiteTunnelKey, next.siteTunnel);
+    }
+    _beginApply();
+    notifier.value = current.copyWith(
+      webViewSiteTunnelEnabled: next.siteTunnel,
+      allowUncalibratedHttp3: next.allowUncalibratedHttp3,
+    );
+    if (previousForceH3 != next.allowUncalibratedHttp3) {
+      LogWriter.instance.write({
+        'type': 'settings',
+        'event': 'network_setting_changed',
+        'setting': allowUncalibratedHttp3Key,
+        'previousValue': previousForceH3,
+        'value': next.allowUncalibratedHttp3,
+        'persistent': true,
+      });
+    }
+    if (siteTunnelChanged) {
+      LogWriter.instance.write({
+        'type': 'settings',
+        'event': 'network_setting_changed',
+        'setting': webViewSiteTunnelKey,
+        'previousValue': previousSiteTunnel,
+        'value': next.siteTunnel,
+        'persistent': true,
+      });
+    }
     await _applyProxyState();
     _touch();
   }
@@ -389,12 +683,12 @@ class NetworkSettingsService {
     _touch();
   }
 
-  Future<void> setPreferIPv6(bool enabled) async {
+  Future<void> setIpPreference(IpPreference preference) async {
     final prefs = _prefs;
     if (prefs == null) return;
-    notifier.value = notifier.value.copyWith(preferIPv6: enabled);
-    _resolver.preferIPv6 = enabled;
-    await prefs.setBool(_preferIPv6Key, enabled);
+    notifier.value = notifier.value.copyWith(ipPreference: preference);
+    _resolver.ipPreference = preference;
+    await prefs.setString(_ipPreferenceKey, preference.storageValue);
     _scheduleApplyProxyState();
     _touch();
   }
@@ -444,7 +738,11 @@ class NetworkSettingsService {
   ///
   /// 核心在所有模式下都运行：它是 dio 的网络栈，同时为 WebView 提供
   /// 本地监听与指纹采样。DoH / 应用内代理开启时，WebView 额外经核心做 MITM。
-  Future<void> _applyProxyState({bool forceRestart = false}) async {
+  Future<void> _applyProxyState({
+    bool forceRestart = false,
+    bool deferWebViewEnvironment = false,
+    bool autoStartWebViewEnvironment = true,
+  }) async {
     final startedAt = DateTime.now();
     _applyDepth++;
     if (_applyDepth == 1) {
@@ -452,8 +750,10 @@ class NetworkSettingsService {
         _wasRunningBeforeApply = _coreService.isRunning;
         isApplying.value = true;
       }
-      // 给 UI 一帧时间渲染 Loading
-      await Future<void>.delayed(const Duration(milliseconds: 16));
+      if (!deferWebViewEnvironment) {
+        // 给 UI 一帧时间渲染 Loading
+        await Future<void>.delayed(const Duration(milliseconds: 16));
+      }
     }
 
     try {
@@ -467,9 +767,13 @@ class NetworkSettingsService {
       // per-device CA：iOS/macOS 用设备各自的 CA，其他平台可选
       String? caCertPem;
       String? caKeyPem;
-      if (webViewMitm && await CertPreferenceService.usePerDevice()) {
+      if (webViewMitm && _testEnsureCaReady != null) {
+        if (!await _testEnsureCaReady()) {
+          webViewMitm = false;
+        }
+      } else if (webViewMitm && await CertPreferenceService.usePerDevice()) {
         final certService = PerDeviceCertService.instance;
-        if (certService.isLoaded || await certService.ensureCaCert()) {
+        if (await ensurePerDeviceCaReady(certService: certService)) {
           caCertPem = certService.certPem;
           caKeyPem = certService.keyPem;
         } else {
@@ -497,7 +801,7 @@ class NetworkSettingsService {
           dohServer: current.dohEnabled ? current.selectedServerUrl : null,
           dohServerEch: current.dohEnabled ? current.echServerUrl : null,
           echDnsPolicy: current.echDnsPolicy,
-          preferIpv6: current.preferIPv6,
+          ipPreference: current.ipPreference,
           upstreamProxy: _proxyService.current,
           // Windows 的系统代理由宿主读注册表；苹果与 Linux 由核心自行读取
           systemProxy: Platform.isWindows ? _windowsSystemProxy() : null,
@@ -507,6 +811,7 @@ class NetworkSettingsService {
           http3CachePath: fingerprintCachePath == null
               ? null
               : '${File(fingerprintCachePath).parent.path}/http3_services.json',
+          allowUncalibratedHttp3: current.allowUncalibratedHttp3,
           // Windows 的 UA 读取需要本次代理对应的 Environment。
           // 核心先启动并确定代理地址，随后由现有采样流程核对真实 UA。
           fingerprintUserAgent: fingerprintUserAgent,
@@ -523,7 +828,10 @@ class NetworkSettingsService {
       if (!started) {
         _setStartFailed(true);
         _setPendingStart(false);
-        await _clearWebViewProxy();
+        await _clearWebViewProxy(
+          waitForEnvironment: !deferWebViewEnvironment,
+          autoStartEnvironment: autoStartWebViewEnvironment,
+        );
         return;
       }
       _setStartFailed(false);
@@ -536,12 +844,12 @@ class NetworkSettingsService {
         _touch();
       }
 
-      // WebView：需要 MITM 时指向核心，否则清掉代理让它直连
-      if (webViewMitm) {
-        await _applyWebViewProxy();
-      } else {
-        await _clearWebViewProxy();
-      }
+      // WebView：需要 MITM 时全量指向核心；直连模式下若开启主站协议对齐则仅对主站挂零 MITM 隧道
+      await _syncWebViewProxyState(
+        webViewMitmOverride: webViewMitm,
+        waitForEnvironment: !deferWebViewEnvironment,
+        autoStartEnvironment: autoStartWebViewEnvironment,
+      );
       // 直连模式下 WebView 不经过核心，指纹只能靠探针采样
       if (port != null &&
           current.fingerprintPreset == FingerprintPreset.automatic) {
@@ -549,9 +857,11 @@ class NetworkSettingsService {
           port,
           waitForH3: false,
         );
-        if (Platform.isWindows && fingerprintUserAgent == null) {
-          // 首次启动先确定代理，再获取真实 UA 并核对已有模板。
-          // 复用同一个采样任务，避免首个业务请求抢在版本校验前使用旧模板。
+        if (Platform.isWindows &&
+            fingerprintUserAgent == null &&
+            !deferWebViewEnvironment) {
+          // 运行期切换配置且尚未缓存真实 UA 时，复用同一次采样任务核对模板。
+          // 冷启动首帧前不阻塞 runApp()，改由后台异步完成。
           await validation;
         } else {
           unawaited(validation);
@@ -560,10 +870,12 @@ class NetworkSettingsService {
     } finally {
       _applyDepth--;
       if (_applyDepth == 0) {
-        final elapsed = DateTime.now().difference(startedAt);
-        const minDuration = Duration(milliseconds: 400);
-        if (elapsed < minDuration) {
-          await Future<void>.delayed(minDuration - elapsed);
+        if (!deferWebViewEnvironment) {
+          final elapsed = DateTime.now().difference(startedAt);
+          const minDuration = Duration(milliseconds: 400);
+          if (elapsed < minDuration) {
+            await Future<void>.delayed(minDuration - elapsed);
+          }
         }
         isApplying.value = false;
         await refreshDnsCacheStats();
@@ -574,6 +886,10 @@ class NetworkSettingsService {
 
   /// WebView MITM 的前置条件：Windows 要装好受信任 CA，macOS 要钥匙串信任。
   Future<bool> _webViewMitmCaReady() async {
+    final testEnsureCaReady = _testEnsureCaReady;
+    if (testEnsureCaReady != null) {
+      return testEnsureCaReady();
+    }
     if (Platform.isWindows &&
         !await WindowsCertTrustService.instance.isInstalled()) {
       NetworkLogger.log(
@@ -605,12 +921,23 @@ class NetworkSettingsService {
     );
   }
 
+  /// 确保 per-device CA 已落盘并加载就绪。
+  ///
+  /// 统一委派给 [PerDeviceCertService.ensureCaCert] 的单一串行队列，
+  /// 不绕过队列读取 `isLoaded`，避免紧随 `reset()` 之后读到已清空的 PEM，
+  /// 由队列在后台控制 Isolate 异步生成并原子发布，杜绝双写者竞态导致内存与磁盘 CA 分裂。
+  @visibleForTesting
+  Future<bool> ensurePerDeviceCaReady({PerDeviceCertService? certService}) {
+    final service = certService ?? PerDeviceCertService.instance;
+    return service.ensureCaCert();
+  }
+
   /// 指纹模板缓存文件：冷启动即可按模板出站，不必等 WebView 再经过一次。
   Future<String?> _fingerprintCachePath() async {
     try {
       final dir = await getApplicationSupportDirectory();
       final core = Directory('${dir.path}/net_core');
-      if (!core.existsSync()) {
+      if (!await core.exists()) {
         await core.create(recursive: true);
       }
       return '${core.path}/fingerprint_template.json';
@@ -648,16 +975,38 @@ class NetworkSettingsService {
       await restartProxy();
       return;
     }
-    _coreService.resetConnections(reason: '从后台恢复');
+    await _coreService.resetConnections(reason: '从后台恢复');
     // 挂起期间系统代理可能变了（安卓的变化不会通知过来），有变化会触发重启
     await _coreService.refreshSystemProxy();
   }
 
+  /// 立即冲刷代理变更的防抖队列（如冷启动 VPN 恢复/压制上游代理后），
+  /// 消除 350ms 防抖窗口，保证最终代理在创建 Windows WebView2 Environment 前已落定。
+  Future<void> flushPendingProxySync({
+    bool deferWebViewEnvironment = false,
+  }) async {
+    if (_prefs == null) return;
+    _applyDebounce?.cancel();
+    _applyDebounce = null;
+    final defer = deferWebViewEnvironment || _isDeferringWebViewEnvironment;
+    await _applyProxyState(
+      deferWebViewEnvironment: defer,
+      autoStartWebViewEnvironment: !defer,
+    );
+    _touch();
+  }
+
   void _scheduleApplyProxyState() {
-    _beginApply();
+    if (!_isDeferringWebViewEnvironment) {
+      _beginApply();
+    }
     _applyDebounce?.cancel();
     _applyDebounce = Timer(const Duration(milliseconds: 350), () async {
-      await _applyProxyState();
+      final defer = _isDeferringWebViewEnvironment;
+      await _applyProxyState(
+        deferWebViewEnvironment: defer,
+        autoStartWebViewEnvironment: !defer,
+      );
       _touch();
     });
   }
@@ -670,21 +1019,141 @@ class NetworkSettingsService {
     }
   }
 
-  bool _webViewProxySet = false;
+  _WebViewProxyMode _webViewProxyMode = _WebViewProxyMode.none;
 
-  /// 已向 WebView 登记本地代理覆盖。Windows 的已存在环境可能需重启生效。
+  /// 已向 WebView 登记本地代理覆盖（含全量 MITM 或主站零 MITM 隧道）。
   /// 供日志区分核心提供 MITM 与平台实际接受代理设置这两个阶段。
-  bool get webViewProxyOverrideRegistered => _webViewProxySet;
+  bool get webViewProxyOverrideRegistered =>
+      _webViewProxyMode != _WebViewProxyMode.none;
 
-  Future<void> _applyWebViewProxy() async {
+  /// 当前是否仅对主站域名启用了零 MITM 的本地 TCP 隧道。
+  bool get webViewSiteTunnelActive =>
+      _webViewProxyMode == _WebViewProxyMode.siteTunnel;
+
+  bool get _shouldUseWebViewSiteTunnel =>
+      supportsWebViewSiteTunnel &&
+      current.webViewSiteTunnelEnabled &&
+      !_needsWebViewMitm &&
+      !WebViewAdapterSettingsService.instance.effectiveEnabled;
+
+  Future<bool> _isSiteTunnelPlatformSupported() async {
+    if (Platform.isAndroid) {
+      final hasOverride = await inappwebview.WebViewFeature.isFeatureSupported(
+        inappwebview.WebViewFeature.PROXY_OVERRIDE,
+      );
+      if (!hasOverride) return false;
+      return inappwebview.WebViewFeature.isFeatureSupported(
+        inappwebview.WebViewFeature.PROXY_OVERRIDE_REVERSE_BYPASS,
+      );
+    }
+    if (Platform.isIOS) return _isiOS17OrAbove();
+    if (Platform.isMacOS) return _isMacOS14OrAbove();
+    return false;
+  }
+
+  /// 零 MITM 主站共用出口额外覆盖的挑战验证域名，确保验证脚本与主站走同一代理出口。
+  static const List<String> siteTunnelExtraDomains = [
+    'challenges.cloudflare.com',
+  ];
+
+  /// 构造仅限主站及 CF 挑战域名的零 MITM TCP 隧道代理规则。
+  @visibleForTesting
+  static inappwebview.ProxySettings buildSiteTunnelProxySettings({
+    required int port,
+    required String baseHost,
+    required bool isAndroid,
+  }) {
+    final host = baseHost.toLowerCase();
+    final domains = <String>{host, ...siteTunnelExtraDomains}.toList();
+    if (isAndroid) {
+      return inappwebview.ProxySettings(
+        proxyRules: [
+          inappwebview.ProxyRule(
+            url: 'http://127.0.0.1:$port',
+            schemeFilter: inappwebview.ProxySchemeFilter.MATCH_HTTPS,
+          ),
+        ],
+        bypassRules: [
+          for (final domain in domains) ...[domain, '*.$domain'],
+        ],
+        // 必须移除隐式规则（localhost / 127.0.0.1），否则 reverseBypass 会把本地探针反向卷入代理。
+        removeImplicitRules: true,
+        reverseBypassEnabled: true,
+      );
+    }
+    return inappwebview.ProxySettings(
+      proxyRules: [
+        inappwebview.ProxyRule(
+          url: 'http://127.0.0.1:$port',
+          matchDomains: domains,
+        ),
+      ],
+    );
+  }
+
+  Future<void> _syncWebViewProxyState({
+    bool? webViewMitmOverride,
+    bool waitForEnvironment = true,
+    bool autoStartEnvironment = true,
+  }) async {
+    final useMitm = webViewMitmOverride ?? webViewUsesCoreMitm;
+    if (useMitm) {
+      await _applyWebViewProxy(
+        waitForEnvironment: waitForEnvironment,
+        autoStartEnvironment: autoStartEnvironment,
+      );
+    } else if (_coreService.isRunning && _shouldUseWebViewSiteTunnel) {
+      await _applySiteTunnelWebViewProxy();
+    } else {
+      await _clearWebViewProxy(
+        waitForEnvironment: waitForEnvironment,
+        autoStartEnvironment: autoStartEnvironment,
+      );
+    }
+  }
+
+  Future<void> _applySiteTunnelWebViewProxy() async {
+    final port = _coreService.port;
+    if (port == null) return;
+    if (!await _isSiteTunnelPlatformSupported()) {
+      await _clearWebViewProxy();
+      return;
+    }
+    final baseHost = Uri.parse(AppConstants.baseUrl).host;
+    if (baseHost.isEmpty) return;
+    try {
+      await inappwebview.ProxyController.instance().setProxyOverride(
+        settings: buildSiteTunnelProxySettings(
+          port: port,
+          baseHost: baseHost,
+          isAndroid: Platform.isAndroid,
+        ),
+      );
+      _webViewProxyMode = _WebViewProxyMode.siteTunnel;
+      NetworkLogger.log(
+        '[WebView] 主站协议对齐隧道已启用 -> 127.0.0.1:$port (domain=$baseHost, 零 MITM)',
+      );
+    } catch (e) {
+      NetworkLogger.log('[WebView] 主站协议对齐隧道设置失败: $e', level: 'error');
+    }
+  }
+
+  Future<void> _applyWebViewProxy({
+    bool waitForEnvironment = true,
+    bool autoStartEnvironment = true,
+  }) async {
     final port = _coreService.port;
     if (port == null) return;
 
-    if (Platform.isWindows) {
+    if (WindowsWebViewEnvironmentService.instance.isSupported) {
       try {
         final applied = await WindowsWebViewEnvironmentService.instance
-            .setProxy('http://127.0.0.1:$port');
-        _webViewProxySet = true;
+            .setProxy(
+              'http://127.0.0.1:$port',
+              waitForEnvironment: waitForEnvironment,
+              autoStartEnvironment: autoStartEnvironment,
+            );
+        _webViewProxyMode = _WebViewProxyMode.mitm;
         NetworkLogger.log(
           applied
               ? '[WebView] WebView2 代理已设置 -> 127.0.0.1:$port'
@@ -714,19 +1183,26 @@ class NetworkSettingsService {
           proxyRules: [inappwebview.ProxyRule(url: 'http://127.0.0.1:$port')],
         ),
       );
-      _webViewProxySet = true;
+      _webViewProxyMode = _WebViewProxyMode.mitm;
       NetworkLogger.log('[WebView] 代理已设置 -> 127.0.0.1:$port');
     } catch (e) {
       NetworkLogger.log('[WebView] 代理设置失败: $e', level: 'error');
     }
   }
 
-  Future<bool> _clearWebViewProxy() async {
-    if (Platform.isWindows) {
+  Future<bool> _clearWebViewProxy({
+    bool waitForEnvironment = true,
+    bool autoStartEnvironment = true,
+  }) async {
+    if (WindowsWebViewEnvironmentService.instance.isSupported) {
       try {
         final applied = await WindowsWebViewEnvironmentService.instance
-            .setProxy(null);
-        _webViewProxySet = false;
+            .setProxy(
+              null,
+              waitForEnvironment: waitForEnvironment,
+              autoStartEnvironment: autoStartEnvironment,
+            );
+        _webViewProxyMode = _WebViewProxyMode.none;
         NetworkLogger.log(
           applied
               ? '[WebView] WebView2 代理已清除'
@@ -739,7 +1215,7 @@ class NetworkSettingsService {
       }
     }
 
-    if (!_webViewProxySet) return true;
+    if (_webViewProxyMode == _WebViewProxyMode.none) return true;
 
     if (!Platform.isAndroid &&
         !await _isMacOS14OrAbove() &&
@@ -748,7 +1224,7 @@ class NetworkSettingsService {
     }
     try {
       await inappwebview.ProxyController.instance().clearProxyOverride();
-      _webViewProxySet = false;
+      _webViewProxyMode = _WebViewProxyMode.none;
       NetworkLogger.log('[WebView] 代理已清除');
       return true;
     } catch (e) {
@@ -817,14 +1293,17 @@ class NetworkSettingsService {
   }
 
   Future<void> clearDnsCache() async {
-    _coreService.clearDnsCache();
+    await _coreService.clearDnsCache();
     await refreshDnsCacheStats();
   }
 
   /// 清空缓存并丢弃连接池，下次请求重新解析。返回预热的域名数（核心按需解析，不预热）。
   Future<int> forceRefreshDnsCache() async {
-    _coreService.clearDnsCache();
-    _coreService.resetConnections(reason: '手动刷新 DNS 缓存');
+    await _coreService.clearDnsCache();
+    await _coreService.resetConnections(
+      reason: '手动刷新 DNS 缓存',
+      clearRouteHistory: true,
+    );
     await refreshDnsCacheStats();
     return 0;
   }

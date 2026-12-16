@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:fluxdo/services/cf_challenge_service.dart';
 import 'package:fluxdo/services/cf_clearance_authority.dart';
 import 'package:fluxdo/services/network/cookie/cookie_jar_service.dart';
 
@@ -20,10 +21,30 @@ class CfTestPlatform extends InAppWebViewPlatform {
           const MethodChannel('plugins.flutter.io/path_provider'),
           (_) async => cookieDirectory,
         );
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(
+          const MethodChannel('com.fluxdo/raw_cookie'),
+          (call) async {
+            if (call.method == 'nukeAllVariants') {
+              final args = Map<String, dynamic>.from(call.arguments as Map);
+              final name = args['name'] as String?;
+              if (name == null) return 0;
+              final before = cookies.values.length;
+              cookies.values.removeWhere((cookie) => cookie.name == name);
+              return before - cookies.values.length;
+            }
+            return null;
+          },
+        );
     await CookieJarService().initialize();
+    CfChallengeService().refreshRestartCooldownForTesting =
+        const Duration(milliseconds: 300);
   }
 
   Future<void> reset() async {
+    CfChallengeService()
+      ..cancelPendingRefreshRestartForTesting()
+      ..resetRapidRechallengeState();
     cookies.values = [];
     cookies.singleValue = null;
     cookies.readSnapshot = null;
@@ -32,8 +53,10 @@ class CfTestPlatform extends InAppWebViewPlatform {
     controller.partitionKey = null;
     controller.documentHtml = '';
     controller.documentComplete = true;
-    controller.documentUrl = 'https://linux.do/challenge';
+    controller.documentUrl = 'https://qingju.me/challenge';
     controller.documentRead = null;
+    controller.pagePaletteScripts.clear();
+    controller.pointers.clear();
     webView = null;
     CfClearanceAuthority.instance
       ..debugCookieReader = null
@@ -49,7 +72,7 @@ class CfTestPlatform extends InAppWebViewPlatform {
   @override
   PlatformInAppWebViewWidget createPlatformInAppWebViewWidget(
     PlatformInAppWebViewWidgetCreationParams params,
-  ) => webView = CfTestWebView(params);
+  ) => webView = CfTestWebView(params, controller.pointers.add);
 }
 
 Cookie cfTestCookie(String value, {String domain = '.qingju.me'}) => Cookie(
@@ -128,11 +151,30 @@ class CfTestController extends PlatformInAppWebViewController {
   String? partitionKey;
   String documentHtml = '';
   bool documentComplete = true;
-  String documentUrl = 'https://linux.do/challenge';
+  String documentUrl = 'https://qingju.me/challenge';
   Future<String>? documentRead;
+  final pagePaletteScripts = <String>[];
+  final pointers = <Offset>[];
 
   InAppWebViewController get wrapped =>
       InAppWebViewController.fromPlatform(platform: this);
+
+  Future<void> widgetEvent(
+    String event, {
+    Object? code,
+    String? frameUrl,
+    bool isMainFrame = true,
+  }) async {
+    final url = WebUri(frameUrl ?? documentUrl);
+    await handlers['onChallengeWidgetEvent']!(
+      JavaScriptHandlerFunctionData(
+        isMainFrame: isMainFrame,
+        origin: WebUri(url.origin),
+        requestUrl: url,
+        args: [event, code],
+      ),
+    );
+  }
 
   @override
   void addJavaScriptHandler({
@@ -147,11 +189,20 @@ class CfTestController extends PlatformInAppWebViewController {
     required String source,
     ContentWorld? contentWorld,
   }) async {
+    if (source.contains('window.__fluxdoSetCfPagePalette(')) {
+      pagePaletteScripts.add(source);
+      return true;
+    }
     if (source.contains('JSON.stringify({url: location.href')) {
       return documentRead ??
           jsonEncode({
             'url': documentUrl,
-            'html': documentComplete ? documentHtml : '',
+            'ready': documentComplete,
+            'html':
+                source.contains('ready: document.readyState') ||
+                    documentComplete
+                ? documentHtml
+                : '',
           });
     }
     if (source.contains('document.readyState')) {
@@ -165,7 +216,10 @@ class CfTestController extends PlatformInAppWebViewController {
   }
 
   @override
-  Future<WebUri?> getUrl() async => WebUri('https://qingju.me/challenge');
+  Future<WebUri?> getUrl() async => WebUri(documentUrl);
+
+  @override
+  Future<void> reload() async {}
 
   @override
   Future<dynamic> callDevToolsProtocolMethod({
@@ -195,10 +249,16 @@ class CfTestController extends PlatformInAppWebViewController {
 }
 
 class CfTestWebView extends PlatformInAppWebViewWidget {
-  CfTestWebView(super.params) : super.implementation();
+  CfTestWebView(super.params, this.onPointer) : super.implementation();
+
+  final ValueChanged<Offset> onPointer;
 
   @override
-  Widget build(BuildContext context) => const SizedBox.shrink();
+  Widget build(BuildContext context) => Listener(
+    behavior: HitTestBehavior.opaque,
+    onPointerDown: (event) => onPointer(event.localPosition),
+    child: const SizedBox.expand(),
+  );
 
   @override
   T controllerFromPlatform<T>(PlatformInAppWebViewController controller) =>

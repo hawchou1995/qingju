@@ -1,9 +1,11 @@
+import 'package:app_icons/app_icons.dart';
 import 'package:common_ui/common_ui.dart';
 import 'package:cupertino_ui/cupertino_ui.dart' show CupertinoPageTransitionsBuilder;
 import 'package:material_ui/material_ui.dart';
 import 'package:fluxdo_render/fluxdo_render.dart' show FluxdoRenderStyle;
 import 'package:m3e_ui/m3e_ui.dart';
 
+import '../models/content_display_style.dart';
 import '../providers/theme_provider.dart';
 import '../widgets/common/fullscreen_swipe_back.dart';
 import 'app_colors.dart';
@@ -12,70 +14,72 @@ import 'shape_presets.dart';
 import 'style_decorations.dart';
 import 'theme_style.dart';
 
-/// Material Symbols 全局轴默认：fill=0 走线框，weight/grade/opticalSize
-/// 给出与现有视觉匹配的中性值。状态类图标需在使用处显式传 `fill: 1`。
-IconThemeData _appIconTheme(Color color) => IconThemeData(
-  color: color,
-  size: 24,
-  fill: 0,
-  weight: 400,
-  grade: 0,
-  opticalSize: 24,
-);
+/// 旧 Material 的兼容层会重建 IconTheme，需要在其内部恢复应用的图标主题。
+class AppThemeBridge extends StatelessWidget {
+  const AppThemeBridge({super.key, required this.child});
 
-/// 页面转场:框架在 Android 的默认(PredictiveBack,常规导航兜底到
-/// FadeForwards)是入场/离场两页各套一个整页 FadeTransition —— Impeller
-/// 下每个半透明整页 = 一次全屏 saveLayer 离屏,且 Impeller 没有 Skia 的
-/// raster cache,转场每帧都在重光栅化两个页面。详情页↔列表页这种复杂
-/// 内容在 120Hz(8.3ms 预算)下每帧 raster 10~50ms,整段转场连串掉帧
-/// (诊断日志里 NAV 后成串的纯 raster 大帧,即"一般场景动不动抽")。
-/// 统一换 Cupertino 滑动转场:纯平移 + 边缘阴影,零整页 saveLayer。
-/// Android 用拷贝改造的 PredictiveBackCupertinoPageTransitionsBuilder:
-/// 系统预测返回手势保留原生 shared-element 预览,其余导航(push/按钮
-/// 返回)降级到 Cupertino 而非官方硬编码的 FadeForwards。
-const _pageTransitionsTheme = PageTransitionsTheme(
-  builders: <TargetPlatform, PageTransitionsBuilder>{
-    TargetPlatform.android: InterruptiblePageTransitionsBuilder(
-      PredictiveBackCupertinoPageTransitionsBuilder(),
-    ),
-    TargetPlatform.iOS: InterruptiblePageTransitionsBuilder(
-      CupertinoPageTransitionsBuilder(),
-    ),
-    TargetPlatform.macOS: InterruptiblePageTransitionsBuilder(
-      CupertinoPageTransitionsBuilder(),
-    ),
-    TargetPlatform.windows: InterruptiblePageTransitionsBuilder(
-      CupertinoPageTransitionsBuilder(),
-    ),
-    TargetPlatform.linux: InterruptiblePageTransitionsBuilder(
-      CupertinoPageTransitionsBuilder(),
-    ),
-  },
-);
+  final Widget child;
 
-/// 「全屏侧滑返回」开启时的转场:移动端在原转场树里追加整页 iOS 式
-/// 返回手势(转场视觉不变,仅扩大手势探测区);桌面端保持边缘手势。
-const _fullscreenSwipePageTransitionsTheme = PageTransitionsTheme(
-  builders: <TargetPlatform, PageTransitionsBuilder>{
-    TargetPlatform.android: InterruptiblePageTransitionsBuilder(
-      FullscreenSwipeBackTransitionsBuilder(
-        PredictiveBackCupertinoPageTransitionsBuilder(),
+  @override
+  Widget build(BuildContext context) {
+    final icons = appIconThemeDefaults.merge(Theme.of(context).iconTheme);
+    // ignore: deprecated_member_use
+    return MaterialUiCompatibilityBridge(
+      child: IconTheme(data: icons, child: child),
+    );
+  }
+}
+
+/// 页面转场装配：全平台支持 5 档高跟手转场（横向视差 / 景深卡片 / 静止覆盖 /
+/// 缩放淡入 / 无动画），主力风格全程零整页 saveLayer；Android 同时响应三档预测式
+/// 返回模式（原生卡片 / 跟随当前转场 / 关闭），移动端支持全屏侧滑返回（iOS 切换非默认
+/// 转场且未开启全屏侧滑时仍保留左缘 24dp 跟手返回）。
+PageTransitionsTheme _buildPageTransitionsTheme({
+  required bool fullscreenSwipeBack,
+  required PageTransitionStyle pageTransitionStyle,
+  required PredictiveBackMode predictiveBackMode,
+}) {
+  final androidInner = PredictiveBackCupertinoPageTransitionsBuilder(
+    style: pageTransitionStyle,
+    predictiveBackMode: predictiveBackMode,
+  );
+  final PageTransitionsBuilder androidBuilder = fullscreenSwipeBack
+      ? FullscreenSwipeBackTransitionsBuilder(androidInner)
+      : androidInner;
+
+  final PageTransitionsBuilder desktopBuilder =
+      pageTransitionStyle == PageTransitionStyle.slideParallax
+      ? const CupertinoPageTransitionsBuilder()
+      : AppPageTransitionsBuilder(style: pageTransitionStyle);
+
+  final PageTransitionsBuilder iosBuilder;
+  if (pageTransitionStyle == PageTransitionStyle.slideParallax) {
+    iosBuilder = fullscreenSwipeBack
+        ? const FullscreenSwipeBackTransitionsBuilder(
+            CupertinoPageTransitionsBuilder(),
+          )
+        : const CupertinoPageTransitionsBuilder();
+  } else {
+    iosBuilder = FullscreenSwipeBackTransitionsBuilder(
+      AppPageTransitionsBuilder(style: pageTransitionStyle),
+      edgeOnly: !fullscreenSwipeBack,
+    );
+  }
+
+  return PageTransitionsTheme(
+    builders: <TargetPlatform, PageTransitionsBuilder>{
+      TargetPlatform.android: InterruptiblePageTransitionsBuilder(
+        androidBuilder,
       ),
-    ),
-    TargetPlatform.iOS: InterruptiblePageTransitionsBuilder(
-      FullscreenSwipeBackTransitionsBuilder(CupertinoPageTransitionsBuilder()),
-    ),
-    TargetPlatform.macOS: InterruptiblePageTransitionsBuilder(
-      CupertinoPageTransitionsBuilder(),
-    ),
-    TargetPlatform.windows: InterruptiblePageTransitionsBuilder(
-      CupertinoPageTransitionsBuilder(),
-    ),
-    TargetPlatform.linux: InterruptiblePageTransitionsBuilder(
-      CupertinoPageTransitionsBuilder(),
-    ),
-  },
-);
+      TargetPlatform.iOS: InterruptiblePageTransitionsBuilder(iosBuilder),
+      TargetPlatform.macOS: InterruptiblePageTransitionsBuilder(desktopBuilder),
+      TargetPlatform.windows: InterruptiblePageTransitionsBuilder(
+        desktopBuilder,
+      ),
+      TargetPlatform.linux: InterruptiblePageTransitionsBuilder(desktopBuilder),
+    },
+  );
+}
 
 /// M3E 按钮按压形变,参数对照 Compose ButtonSmallTokens 标准:
 /// ContainerShapeRound = CornerFull(Stadium)→ PressedContainerShape =
@@ -129,6 +133,180 @@ ButtonStyle _iconButtonColors(ColorScheme scheme, UiEmphasis emphasis) =>
       }),
     );
 
+/// 统一构建三档输入框风格（填充 / 描边 / 下划线），保证 TextField 与
+/// AppDropdownFormField 在全主题与明暗/纯黑模式下视觉一致。
+InputDecorationThemeData _buildInputDecorationTheme(
+  ColorScheme scheme,
+  UiShapes shapes,
+  InputStyle inputStyle,
+  Color control,
+) {
+  final isDark = scheme.brightness == Brightness.dark;
+  final floatingLabelStyle = WidgetStateTextStyle.resolveWith((states) {
+    if (states.contains(WidgetState.error)) {
+      return TextStyle(color: scheme.error);
+    }
+    if (states.contains(WidgetState.focused)) {
+      return TextStyle(color: control);
+    }
+    if (states.contains(WidgetState.disabled)) {
+      return TextStyle(color: scheme.onSurface.withValues(alpha: 0.38));
+    }
+    return TextStyle(color: scheme.onSurfaceVariant);
+  });
+  final hintStyle = TextStyle(
+    color: scheme.onSurfaceVariant.withValues(alpha: 0.72),
+  );
+
+  switch (inputStyle) {
+    case InputStyle.filled:
+      final radius = shapes.borderRadius(12);
+      RoundedSuperellipseInputBorder border(BorderSide side) =>
+          RoundedSuperellipseInputBorder(borderRadius: radius, borderSide: side);
+      return InputDecorationThemeData(
+        filled: true,
+        fillColor: WidgetStateColor.resolveWith((states) {
+          if (states.contains(WidgetState.disabled)) {
+            return scheme.onSurface.withValues(alpha: 0.03);
+          }
+          if (states.contains(WidgetState.error)) {
+            return scheme.errorContainer.withValues(alpha: isDark ? 0.22 : 0.28);
+          }
+          if (states.contains(WidgetState.hovered)) {
+            return scheme.onSurface.withValues(alpha: isDark ? 0.10 : 0.08);
+          }
+          if (states.contains(WidgetState.focused)) {
+            return scheme.onSurface.withValues(alpha: isDark ? 0.09 : 0.07);
+          }
+          return scheme.onSurface.withValues(alpha: isDark ? 0.07 : 0.055);
+        }),
+        contentPadding: const EdgeInsets.symmetric(
+          horizontal: 14,
+          vertical: 13,
+        ),
+        border: border(BorderSide.none),
+        enabledBorder: border(BorderSide.none),
+        disabledBorder: border(BorderSide.none),
+        focusedBorder: border(BorderSide(color: control, width: 1.5)),
+        errorBorder: border(BorderSide(color: scheme.error, width: 1.2)),
+        focusedErrorBorder: border(BorderSide(color: scheme.error, width: 1.6)),
+        floatingLabelStyle: floatingLabelStyle,
+        hintStyle: hintStyle,
+      );
+    case InputStyle.outlined:
+      final radius = shapes.borderRadius(10);
+      RoundedSuperellipseInputBorder border(BorderSide side) =>
+          RoundedSuperellipseInputBorder(borderRadius: radius, borderSide: side);
+      return InputDecorationThemeData(
+        filled: false,
+        contentPadding: const EdgeInsets.symmetric(
+          horizontal: 14,
+          vertical: 13,
+        ),
+        border: border(BorderSide(color: scheme.outlineVariant)),
+        enabledBorder: border(BorderSide(color: scheme.outlineVariant)),
+        disabledBorder: border(
+          BorderSide(color: scheme.outlineVariant.withValues(alpha: 0.5)),
+        ),
+        focusedBorder: border(BorderSide(color: control, width: 1.5)),
+        errorBorder: border(BorderSide(color: scheme.error, width: 1.2)),
+        focusedErrorBorder: border(BorderSide(color: scheme.error, width: 1.6)),
+        floatingLabelStyle: floatingLabelStyle,
+        hintStyle: hintStyle,
+      );
+    case InputStyle.underline:
+      return InputDecorationThemeData(
+        filled: false,
+        border: UnderlineInputBorder(
+          borderSide: BorderSide(color: scheme.outline),
+        ),
+        enabledBorder: UnderlineInputBorder(
+          borderSide: BorderSide(color: scheme.outline),
+        ),
+        disabledBorder: UnderlineInputBorder(
+          borderSide: BorderSide(color: scheme.outlineVariant),
+        ),
+        focusedBorder: UnderlineInputBorder(
+          borderSide: BorderSide(color: control, width: 1.5),
+        ),
+        errorBorder: UnderlineInputBorder(
+          borderSide: BorderSide(color: scheme.error, width: 1.2),
+        ),
+        focusedErrorBorder: UnderlineInputBorder(
+          borderSide: BorderSide(color: scheme.error, width: 1.6),
+        ),
+        floatingLabelStyle: floatingLabelStyle,
+        hintStyle: hintStyle,
+      );
+  }
+}
+
+CheckboxThemeData _buildCheckboxTheme(
+  ColorScheme scheme,
+  UiShapes shapes,
+  Color control,
+  Color onControl,
+) => CheckboxThemeData(
+  shape: RoundedSuperellipseBorder(borderRadius: shapes.borderRadius(5)),
+  side: WidgetStateBorderSide.resolveWith((states) {
+    if (states.contains(WidgetState.selected)) return null;
+    if (states.contains(WidgetState.disabled)) {
+      return BorderSide(
+        color: scheme.onSurface.withValues(alpha: 0.38),
+        width: 1.6,
+      );
+    }
+    return BorderSide(color: scheme.outline, width: 1.6);
+  }),
+  fillColor: WidgetStateProperty.resolveWith((states) {
+    if (states.contains(WidgetState.disabled)) {
+      return states.contains(WidgetState.selected)
+          ? scheme.onSurface.withValues(alpha: 0.38)
+          : Colors.transparent;
+    }
+    if (states.contains(WidgetState.selected)) return control;
+    return Colors.transparent;
+  }),
+  checkColor: WidgetStatePropertyAll(onControl),
+);
+
+RadioThemeData _buildRadioTheme(ColorScheme scheme, Color control) =>
+    RadioThemeData(
+      fillColor: WidgetStateProperty.resolveWith((states) {
+        if (states.contains(WidgetState.disabled)) {
+          return scheme.onSurface.withValues(alpha: 0.38);
+        }
+        if (states.contains(WidgetState.selected)) return control;
+        return scheme.onSurfaceVariant;
+      }),
+    );
+
+DropdownMenuThemeData _buildDropdownMenuTheme(
+  ColorScheme scheme,
+  UiShapes shapes,
+  InputDecorationThemeData inputTheme, {
+  Color? surfaceColor,
+  double? elevation,
+  BorderSide side = BorderSide.none,
+}) => DropdownMenuThemeData(
+  inputDecorationTheme: inputTheme,
+  menuStyle: MenuStyle(
+    backgroundColor: WidgetStatePropertyAll(
+      surfaceColor ?? scheme.surfaceContainerLow,
+    ),
+    surfaceTintColor: const WidgetStatePropertyAll(Colors.transparent),
+    elevation: WidgetStatePropertyAll(elevation ?? 6),
+    shadowColor: WidgetStatePropertyAll(scheme.shadow.withValues(alpha: 0.22)),
+    padding: const WidgetStatePropertyAll(EdgeInsets.all(6)),
+    shape: WidgetStatePropertyAll(
+      RoundedSuperellipseBorder(
+        borderRadius: shapes.borderRadius(16),
+        side: side,
+      ),
+    ),
+  ),
+);
+
 /// light/dark 共用的 ThemeData 装配(两侧必须对称,尤其 M3eFlags ——
 /// ThemeData.lerp 对单边缺失的 extension 不插值而是瞬时并入)。
 ThemeData buildAppTheme(
@@ -138,7 +316,10 @@ ThemeData buildAppTheme(
   ThemeState themeState, {
   required bool fullscreenSwipeBack,
   required bool pageBackground,
+  PageTransitionStyle pageTransitionStyle = PageTransitionStyle.slideParallax,
+  PredictiveBackMode predictiveBackMode = PredictiveBackMode.nativeCard,
   ThemeStyle style = ThemeStyle.material,
+  ContentDisplayStyle contentDisplayStyle = ContentDisplayStyle.defaults,
 }) {
   final m3e = themeState.m3eEnabled;
   final fullShape = RoundedSuperellipseBorder(
@@ -149,10 +330,16 @@ ThemeData buildAppTheme(
   );
   final buttonStyle = m3e ? _m3ePressedShapeStyle(shapes) : roundButtonStyle;
   // 强调 token：墨色控件的主题里，入口图标与选中标记一起换成墨色
-  final emphasisColor = style.controls == ControlStyle.ink
-      ? scheme.onSurface
-      : scheme.primary;
+  final inkControls = style.controls == ControlStyle.ink;
+  final emphasisColor = inkControls ? scheme.onSurface : scheme.primary;
+  final onEmphasisColor = inkControls ? scheme.surface : scheme.onPrimary;
   final emphasis = UiEmphasis(accent: emphasisColor, selected: emphasisColor);
+  final baseInputTheme = _buildInputDecorationTheme(
+    scheme,
+    shapes,
+    InputStyle.filled,
+    emphasisColor,
+  );
   final base = ThemeData(
     colorScheme: scheme,
     useMaterial3: true,
@@ -160,15 +347,17 @@ ThemeData buildAppTheme(
     // 页面背景（自定义背景、主题纹理）：脚手架让出底色，由各页面独立的
     // 背景层显示；阅读内容通过 PageBackgroundScope 选择透明填充
     scaffoldBackgroundColor: pageBackground ? Colors.transparent : null,
-    pageTransitionsTheme: fullscreenSwipeBack
-        ? _fullscreenSwipePageTransitionsTheme
-        : _pageTransitionsTheme,
-    iconTheme: _appIconTheme(scheme.onSurface),
-    primaryIconTheme: _appIconTheme(scheme.onPrimary),
+    pageTransitionsTheme: _buildPageTransitionsTheme(
+      fullscreenSwipeBack: fullscreenSwipeBack,
+      pageTransitionStyle: pageTransitionStyle,
+      predictiveBackMode: predictiveBackMode,
+    ),
+    iconTheme: appIconThemeDefaults.copyWith(color: scheme.onSurface),
+    primaryIconTheme: appIconThemeDefaults.copyWith(color: scheme.onPrimary),
     // 操作入口使用强调色；正文辅助图标仍继承 onSurface，业务状态可显式覆写。
     appBarTheme: AppBarThemeData(
-      iconTheme: _appIconTheme(emphasis.accent),
-      actionsIconTheme: _appIconTheme(emphasis.accent),
+      iconTheme: appIconThemeDefaults.copyWith(color: emphasis.accent),
+      actionsIconTheme: appIconThemeDefaults.copyWith(color: emphasis.accent),
     ),
     listTileTheme: ListTileThemeData(iconColor: emphasis.accent),
     extensions: [
@@ -178,7 +367,7 @@ ThemeData buildAppTheme(
       shapes,
       shapes.render,
       emphasis,
-      _renderStyle(style, themeState.fontFamilyName),
+      _renderStyle(style, themeState.fontFamilyName, contentDisplayStyle),
       // 风格扩展两侧必须对称（ThemeData.lerp 对单边缺失不插值）
       style,
       SegmentedCardStyle(
@@ -269,6 +458,20 @@ ThemeData buildAppTheme(
       surfaceTintColor: Colors.transparent,
       menuPadding: const EdgeInsets.symmetric(vertical: 8),
     ),
+    inputDecorationTheme: baseInputTheme,
+    checkboxTheme: _buildCheckboxTheme(
+      scheme,
+      shapes,
+      emphasisColor,
+      onEmphasisColor,
+    ),
+    radioTheme: _buildRadioTheme(scheme, emphasisColor),
+    dropdownMenuTheme: _buildDropdownMenuTheme(
+      scheme,
+      shapes,
+      baseInputTheme,
+      side: BorderSide(color: scheme.outlineVariant.withValues(alpha: 0.32)),
+    ),
   );
   final themed = style.hasMaterialComponents
       ? base
@@ -347,8 +550,13 @@ TextStyle? _titleFont(TextStyle? style, String? titleFont) {
   );
 }
 
-/// 帖子正文的排版风格（标题字体、引用块外观）。
-FluxdoRenderStyle _renderStyle(ThemeStyle style, String? bodyFamily) {
+/// 帖子正文的排版风格（标题字体、引用块外观、内容展示偏好）。
+/// 设计依据: docs/post-typography.md
+FluxdoRenderStyle _renderStyle(
+  ThemeStyle style,
+  String? bodyFamily,
+  ContentDisplayStyle contentDisplayStyle,
+) {
   final chain = _titleFontChain(style.titleFont);
   final bar = style.quote == QuoteStyle.bar;
   return FluxdoRenderStyle(
@@ -357,7 +565,10 @@ FluxdoRenderStyle _renderStyle(ThemeStyle style, String? bodyFamily) {
         ? null
         : [...chain.$2, ?bodyFamily, ?chain.$3],
     quoteBackground: !bar,
-    quoteBarWidth: bar ? 2 : 4,
+    quoteBarWidth: bar ? 2 : 3,
+    tableStyle: contentDisplayStyle.tableStyle,
+    tableWidthMode: contentDisplayStyle.tableWidthMode,
+    tableScrollPhysics: directionalHorizontalScrollPhysics,
   );
 }
 
@@ -434,26 +645,12 @@ ThemeData _applyStyle(
     ),
   );
 
-  final InputBorder? inputBorder = switch (style.inputs) {
-    InputStyle.filled => null,
-    InputStyle.outlined => OutlineInputBorder(
-      borderRadius: shapes.borderRadius(8),
-      borderSide: hairlineSide,
-    ),
-    InputStyle.underline => UnderlineInputBorder(
-      borderSide: BorderSide(color: scheme.outline),
-    ),
-  };
-  final InputBorder? focusedInputBorder = switch (style.inputs) {
-    InputStyle.filled => null,
-    InputStyle.outlined => OutlineInputBorder(
-      borderRadius: shapes.borderRadius(8),
-      borderSide: BorderSide(color: control, width: 1.5),
-    ),
-    InputStyle.underline => UnderlineInputBorder(
-      borderSide: BorderSide(color: control, width: 1.5),
-    ),
-  };
+  final styledInputTheme = _buildInputDecorationTheme(
+    scheme,
+    shapes,
+    style.inputs,
+    control,
+  );
 
   final textTheme = base.textTheme.copyWith(
     displayLarge: _titleFont(base.textTheme.displayLarge, style.titleFont),
@@ -572,11 +769,18 @@ ThemeData _applyStyle(
       trackColor: selectedColor(control, null),
       trackOutlineColor: selectedColor(control, null),
     ),
-    checkboxTheme: CheckboxThemeData(
-      fillColor: selectedColor(control, null),
-      checkColor: WidgetStatePropertyAll(onControl),
+    checkboxTheme: _buildCheckboxTheme(scheme, shapes, control, onControl),
+    radioTheme: _buildRadioTheme(scheme, control),
+    dropdownMenuTheme: _buildDropdownMenuTheme(
+      scheme,
+      shapes,
+      styledInputTheme,
+      surfaceColor: overlayColor,
+      elevation: elevation,
+      side: style.shadows
+          ? BorderSide(color: scheme.outlineVariant.withValues(alpha: 0.32))
+          : hairlineSide,
     ),
-    radioTheme: RadioThemeData(fillColor: selectedColor(control, null)),
     chipTheme: base.chipTheme.copyWith(
       backgroundColor: Colors.transparent,
       selectedColor: control,
@@ -626,14 +830,7 @@ ThemeData _applyStyle(
       dividerColor: hairline,
       labelStyle: const TextStyle(fontWeight: FontWeight.w600),
     ),
-    inputDecorationTheme: inputBorder == null
-        ? base.inputDecorationTheme
-        : InputDecorationThemeData(
-            border: inputBorder,
-            enabledBorder: inputBorder,
-            focusedBorder: focusedInputBorder,
-            filled: false,
-          ),
+    inputDecorationTheme: styledInputTheme,
     sliderTheme: base.sliderTheme.copyWith(
       activeTrackColor: control,
       thumbColor: control,

@@ -1,7 +1,7 @@
 name: fluxdo
-description: "青橘社区（qingju.me）第三方客户端，基于 FluxDO 二开"
+description: "青橘社区（qingju.me）官方客户端，基于 FluxDO 二次开发"
 publish_to: 'none'
-version: 0.2.35+2026112802
+version: 0.2.36+2026121601
 
 environment:
   sdk: ^3.14.0
@@ -23,6 +23,7 @@ workspace:
   - packages/enhanced_cookie_jar
   - packages/extended_image_lite
   - packages/fluxdo_js_runtime
+  - packages/fluxdo_ocr
   - packages/fluxdo_render
   - packages/m3e_ui
   - packages/pangutext
@@ -40,6 +41,7 @@ dependencies:
   slang: 4.19.2
   slang_flutter: 4.19.0
   collection: ^1.19.1
+  pub_semver: ^2.2.1
   synchronized: ^3.6.1+1
   dio: ^5.11.1
   http: ^1.6.0
@@ -59,7 +61,6 @@ dependencies:
     path: packages/extended_image_lite
   enhanced_cookie_jar:
     path: packages/enhanced_cookie_jar
-  re_highlight: ^0.0.3
   lunar: ^1.7.9  # 农历与节气（节日主题判定）
   share_plus: ^13.3.1
   cross_file: ^0.3.5+5
@@ -91,7 +92,6 @@ dependencies:
   mobile_scanner: ^7.5.0
   zxing2: ^0.2.4
   super_clipboard: ^0.9.1
-  html2md: ^1.3.2  # 剪贴板 HTML → markdown(富粘贴清洗层)
   gal: ^3.0.1
   pangutext:
     path: packages/pangutext
@@ -133,6 +133,9 @@ dependencies:
   jni: ^1.1.2
   package_info_plus: ^10.2.2
   pro_image_editor: ^14.29.0
+  fluxdo_ocr:
+    path: packages/fluxdo_ocr
+  yaml: ^3.1.4
   flutter_image_compress: ^2.5.1
   image: ^4.13.1
   flutter_math_fork: ^0.7.4
@@ -167,6 +170,8 @@ dependencies:
   workmanager: ^0.10.10            # iOS BGTaskScheduler
 
   video_player: any
+  # 全屏 HDR 作用域直接引用本地补丁导出的 AndroidHdrSurfaceScope（实际实现由下方 dependency_overrides 指向）。
+  video_player_android: any
   # video_player 官方无 Windows/Linux 后端,两平台经 video_player_media_kit
   # 桥接到 media_kit(libmpv);移动端 + macOS 维持官方后端。
   video_player_media_kit: ^2.0.0
@@ -201,6 +206,8 @@ dependencies:
   vm_service: ^15.4.0
   full_svg_flutter: ^1.5.4
 dependency_overrides:
+  # macOS 本地钥匙串模式下，清理凭证时只查询本地条目。
+  flutter_secure_storage_darwin: 0.4.3
   # Android 12+ 标准免确认自更新，保留系统确认回退。
   ota_update:
     path: third_party/ota_update
@@ -215,10 +222,29 @@ dependency_overrides:
   # vendored 版本带 aliveGuard 修复
   flutter_inappwebview_windows:
     path: packages/flutter_inappwebview_windows
+  # Android ImageReader 纹理路径补齐 GLES 裁切与旋转过桥，避免走 SurfaceView 穿透模糊层与截断弹框。
+  # 详见 third_party/video_player_android/FLUXDO_PATCH.md 与 docs/android-video-crop.md。
+  video_player_android:
+    path: third_party/video_player_android
+  # ---------------------------------------------------------------------------
+  # 第三方包本地补丁覆写（自动生成于 .tooling/patched_packages/<包名>，不提交 Git）
+  # 首次克隆或切换分支后，请使用 `mise init` / `mise r sync` / `mise dev` / `mise test`，
+  # 或手动执行一次 `dart tool/package_patch.dart`，脚本会自动准备补丁包目录。
+  # 若直接运行 `flutter pub get` 报以下路径不存在，请先执行 `dart tool/package_patch.dart`。
+  # 原理、新增补丁与升级指南见 tool/package_patches/README.md。
+  # ---------------------------------------------------------------------------
+  # 为 AnimatedSvgPainter 开放通用渲染扩展钩子 SvgRenderExtension，
+  # 具体性能优化与滤镜逻辑由本仓 lib/services/svg_render_hooks.dart 维护。
+  full_svg_flutter:
+    path: .tooling/patched_packages/full_svg_flutter
+  # 静态 WebP 复用动图包的内容识别结果，按正文布局限制解码尺寸。
+  native_animated_image:
+    path: .tooling/patched_packages/native_animated_image
 dev_dependencies:
   flutter_test:
     sdk: flutter
   flutter_lints: ^6.0.0
+  analyzer: ^14.7.0 # 从实际组件实现生成插件参数契约
   jovial_svg_transformer: ^1.0.5
   melos: ^8.6.0
   dart_console: ^5.1.2

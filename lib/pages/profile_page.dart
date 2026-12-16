@@ -16,12 +16,17 @@ import '../widgets/desktop_refresh_indicator.dart';
 import 'groups_page.dart';
 import 'forum_preferences/status_dialog.dart';
 import '../services/preloaded_data_service.dart';
+import '../services/browser_tabs.dart';
+import '../widgets/browser/browser_entry_scope.dart';
 import 'login_page.dart';
 import '../widgets/auth/qr_login_sheet.dart';
 import 'browsing_history_page.dart';
 import 'bookmarks_page.dart';
 import 'export_history_page.dart';
-import 'my_browser_page.dart';
+import 'webview_page.dart';
+import 'download_list_page.dart';
+import '../models/download_item.dart';
+import '../providers/download_provider.dart';
 import 'my_topics_page.dart';
 import 'my_badges_page.dart';
 import 'user_profile_page.dart';
@@ -71,6 +76,8 @@ class _ProfilePageState extends ConsumerState<ProfilePage> {
   late ScrollController _rightScrollController;
   bool _showTitle = false;
   bool _isRefreshing = false;
+  // 是否已首次成为活跃 tab；未激活时不触发依赖活跃态的子域请求。
+  bool _everActive = false;
 
   // 统计卡片引导
   static const String _guideKey = 'profile_stats_card_guide_shown';
@@ -83,6 +90,8 @@ class _ProfilePageState extends ConsumerState<ProfilePage> {
     _scrollController = ScrollController();
     _scrollController.addListener(_onScroll);
     _rightScrollController = ScrollController();
+    // 启动即为活跃 tab(如默认进入本页)时允许立即请求;否则等首次切入。
+    _everActive = widget.isActive;
   }
 
   @override
@@ -90,6 +99,9 @@ class _ProfilePageState extends ConsumerState<ProfilePage> {
     super.didUpdateWidget(oldWidget);
     // tab 切换时 isActive 变化
     if (widget.isActive && !oldWidget.isActive) {
+      // 首次切入本页才触发请求,避免冷启动预构建即请求。
+      // didUpdateWidget 后 framework 会自动 rebuild,无需 setState。
+      _everActive = true;
       if (!_guideShown) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (mounted) _tryShowStatsGuide();
@@ -608,6 +620,7 @@ class _ProfilePageState extends ConsumerState<ProfilePage> {
       children: [
         ProfileStatsCard(
           statsCardKey: _statsCardKey,
+          enableConnectFetch: _everActive,
           onEdit: () => Navigator.push(
             context,
             InteractionPageRoute(builder: (_) => const ProfileStatsEditPage()),
@@ -832,6 +845,14 @@ class _ProfilePageState extends ConsumerState<ProfilePage> {
   }
 
   Widget _buildSystemAndToolsCard(ThemeData theme) {
+    final browserTabs = ref.watch(browserTabsProvider);
+    final activeDownloads = ref.watch(
+      downloadProvider.select(
+        (items) => items
+            .where((item) => item.status == DownloadItemStatus.downloading)
+            .length,
+      ),
+    );
     return SegmentedCardGroup(
       children: [
         _buildOptionTile(
@@ -839,13 +860,36 @@ class _ProfilePageState extends ConsumerState<ProfilePage> {
           title: context.l10n.miniApp_title,
           onTap: () => openMiniAppGallery(context),
         ),
+        ListenableBuilder(
+          listenable: browserTabs,
+          builder: (context, _) {
+            final count = browserTabs.minimizedBrowserPageCount;
+            return _buildOptionTile(
+              icon: Symbols.language_rounded,
+              iconColor: context.appColors.blue,
+              title: context.l10n.profile_myBrowser,
+              subtitle: count > 0
+                  ? context.l10n.webview_continueBrowsing
+                  : null,
+              status: count > 0
+                  ? context.l10n.webview_minimizedCount(count)
+                  : null,
+              onTap: () => WebViewPage.openBrowser(
+                context, entry: BrowserEntry.profile,
+              ),
+            );
+          },
+        ),
         _buildOptionTile(
-          icon: Symbols.language_rounded,
-          iconColor: context.appColors.blue,
-          title: context.l10n.profile_myBrowser,
+          icon: Symbols.download_rounded,
+          iconColor: context.appColors.teal,
+          title: context.l10n.webview_downloadEntry,
+          status: activeDownloads > 0
+              ? context.l10n.webview_downloadActiveCount(activeDownloads)
+              : null,
           onTap: () => Navigator.push(
             context,
-            InteractionPageRoute(builder: (_) => const MyBrowserPage()),
+            InteractionPageRoute(builder: (_) => const DownloadListPage()),
           ),
         ),
         _buildOptionTile(
@@ -889,6 +933,7 @@ class _ProfilePageState extends ConsumerState<ProfilePage> {
     Color? iconColor,
     required String title,
     String? subtitle,
+    String? status,
     required VoidCallback onTap,
   }) {
     final theme = Theme.of(context);
@@ -933,6 +978,21 @@ class _ProfilePageState extends ConsumerState<ProfilePage> {
                 ],
               ),
             ),
+            if (status != null)
+              Expanded(
+                child: Padding(
+                  padding: const EdgeInsetsDirectional.only(end: 8),
+                  child: Text(
+                    status,
+                    textAlign: TextAlign.end,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.labelMedium?.copyWith(
+                      color: context.emphasis.accent,
+                    ),
+                  ),
+                ),
+              ),
             Icon(
               Symbols.chevron_right_rounded,
               color: theme.colorScheme.outline.withValues(alpha: 0.4),

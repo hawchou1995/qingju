@@ -1,79 +1,41 @@
 import 'dart:async';
 
+import 'package:dio/dio.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 
 import '../constants.dart';
 import 'auth_session.dart';
-import 'network/webview/site_webview_runtime.dart';
-import 'network/webview/shared_browser_resource.dart';
 import 'app_logger.dart';
 import 'cf_challenge_logger.dart';
 import 'cf_challenge_service.dart';
 import 'cf_clearance_refresh_service.dart';
+import 'connectivity_service.dart';
 import 'discourse/discourse_service.dart';
-import 'network/cookie/boundary_sync_service.dart';
+import 'log/log_writer.dart';
+import 'network/adapters/adapter_log_metadata.dart';
+import 'network/adapters/platform_adapter.dart';
+import 'network/adapters/webview_http_adapter.dart';
 import 'network/cookie/cookie_jar_service.dart';
 import 'network/cookie/webview_cookie_priming.dart';
+import 'network/deadline_dio.dart';
+import 'network/exceptions/api_exception.dart';
+import 'network/webview/webview_adapter_settings_service.dart';
 import 'preloaded_data_service.dart';
 import 'webview_session_cookie_refresh_service.dart';
+import 'windows_webview_environment_service.dart';
 
 enum BrowserTrustPreloadPath { native, webView }
 
 /// 启动预加载当前所处阶段，供启动页展示等待状态。
 enum BrowserTrustPreloadStage {
-  /// 原生直连加载首页数据
+  /// 通过应用网络栈加载首页数据
   native,
 
-  /// 原生不可信或失败，经共享 WebView 加载首页
+  /// 兼容模式通过 WebView 适配器拉取首页数据
   webView,
 
   /// WebView 通道超时/不可用，回退原生直连
   fallback,
-}
-
-/// 启动期共享 WebView 任务的协作式取消令牌。
-@visibleForTesting
-class BrowserTrustRunCancellation {
-  bool _cancelled = false;
-  final Completer<void> _cancelledCompleter = Completer<void>();
-
-  bool get isCancelled => _cancelled;
-  Future<void> get whenCancelled => _cancelledCompleter.future;
-
-  void cancel() {
-    if (_cancelled) return;
-    _cancelled = true;
-    _cancelledCompleter.complete();
-  }
-}
-
-/// 超时后取消后续工作，但仍等待原任务完成 finally 清理，避免留下孤儿 WebView。
-@visibleForTesting
-Future<T?> runBrowserTrustTaskWithSafeTimeout<T>({
-  required Future<T> task,
-  required Duration timeout,
-  required BrowserTrustRunCancellation cancellation,
-  Duration cleanupTimeout = const Duration(seconds: 30),
-}) async {
-  try {
-    return await task.timeout(timeout);
-  } on TimeoutException {
-    cancellation.cancel();
-    try {
-      await task.timeout(cleanupTimeout);
-    } on TimeoutException {
-      // 协作式取消无法中断已经卡在原生 WebView2 调用里的 Future。排水也必须
-      // 有上限，否则为了避免孤儿 WebView 反而会让整个启动链永久挂死。
-      debugPrint(
-        '[BrowserTrust] cancelled WebView task did not finish cleanup within '
-        '${cleanupTimeout.inSeconds}s; continuing startup',
-      );
-    } catch (_) {
-      // 原任务错误不覆盖“已超时”结果；正常情况下 finally 已完成清理。
-    }
-    return null;
-  }
 }
 
 /// 一轮同步只有一个等待预算，迟到完成也不会改变已发布的超时结果。
@@ -103,13 +65,18 @@ class BrowserTrustCoordinator {
   BrowserTrustCoordinator._();
   static final BrowserTrustCoordinator instance = BrowserTrustCoordinator._();
 
-  static const Duration _trustedClearanceMinTtl = Duration(minutes: 10);
   static const Duration _requestClearanceMinTtl = Duration(seconds: 30);
-  static const Duration _webViewPreloadTimeout = Duration(seconds: 25);
-  static const Duration _domSnapshotTimeout = Duration(seconds: 12);
   static const Duration _backgroundPauseDelay = Duration(seconds: 8);
   static const Duration _requestGateTimeout = Duration(seconds: 6);
   static const Duration _diagnosticBackgroundPauseDelay = Duration(seconds: 60);
+  static const Duration _defaultCompatPreloadSettleDelay = Duration(
+    milliseconds: 800,
+  );
+
+  /// 兼容模式下预加载完成后推迟拉起后台独占会话同步的窗口，让首屏必需的
+  /// 共享 WebView 请求先拿到租约，不被后台指纹上报抢占排在前面。
+  @visibleForTesting
+  Duration compatPreloadSettleDelayForTest = _defaultCompatPreloadSettleDelay;
 
   final CookieJarService _jar = CookieJarService();
   final PreloadedDataService _preload = PreloadedDataService();
@@ -121,14 +88,14 @@ class BrowserTrustCoordinator {
       ValueNotifier<BrowserTrustPreloadStage?>(null);
   Future<bool>? _activeBrowserTrust;
   Future<bool>? _activeBrowserTrustGate;
+  Future<void>? _activeStartupPriming;
   Timer? _backgroundPauseTimer;
   String? _pendingClearanceRefreshReason;
 
   /// 导航 context,供 bootstrap 被 CF 挡下时主动发起 CF 验证(showManualVerify)。
   BuildContext? _navigatorContext;
 
-  /// 服务端最近一次以 CF(403/429)拒绝 cf_clearance 的时刻。在此窗口内,即使本地
-  /// cf_clearance 的 TTL 仍足够,也视为不可信——避免冷启动盲信本地 clearance 再撞墙。
+  /// 会话同步最近一次收到 CF 拒绝的时刻，供首批业务请求的信任检查使用。
   DateTime? _lastClearanceRejectedAt;
   static const Duration _clearanceRejectionTtl = Duration(minutes: 2);
 
@@ -153,13 +120,28 @@ class BrowserTrustCoordinator {
     _preload.setNavigatorContext(context);
   }
 
+  @visibleForTesting
+  Future<void>? get activeStartupPrimingForTesting => _activeStartupPriming;
+
   /// 启动期轻量准备：只做 cookie priming，不加载首页，不阻塞 runApp。
   void prepareStartup({String reason = 'startup'}) {
-    unawaited(
-      _primeWebViewCookies(reason: reason).catchError((Object e) {
+    Future<void>? self;
+    Future<void> run() async {
+      try {
+        await _primeWebViewCookies(reason: reason);
+      } catch (e) {
         _log('startup priming failed: $e', level: 'warning');
-      }),
-    );
+      } finally {
+        if (identical(_activeStartupPriming, self)) {
+          _activeStartupPriming = null;
+        }
+      }
+    }
+
+    final future = run();
+    self = future;
+    _activeStartupPriming = future;
+    unawaited(future);
   }
 
   void pauseForBackground() {
@@ -183,7 +165,10 @@ class BrowserTrustCoordinator {
     if (hadPendingPause) {
       _log('cancel scheduled cf_clearance refresh pause: reason=$reason');
     }
-    CfClearanceRefreshService().resume();
+    if (!CfChallengeService().isVerifying &&
+        !CfChallengeService().inProgressNotifier.value) {
+      CfClearanceRefreshService().resume();
+    }
     unawaited(
       ensureBrowserTrust(reason: reason, force: force).catchError((Object e) {
         _log('resume browser trust failed: $e', level: 'warning');
@@ -192,8 +177,7 @@ class BrowserTrustCoordinator {
     );
   }
 
-  /// 确保预加载完成。可信时走 native Dio；不可信时独占共享 WebView
-  /// 加载一次首页并复用 HTML hydrate。
+  /// 首页默认通过应用网络栈请求。兼容模式通过 WebView 适配器拉取首页 HTML。
   Future<void> ensurePreloaded({String reason = 'unknown'}) {
     if (_preload.isLoaded) return Future.value();
 
@@ -203,16 +187,16 @@ class BrowserTrustCoordinator {
       return active;
     }
 
-    late final Future<void> future;
-    preloadStage.value = BrowserTrustPreloadStage.native;
-    future = _ensurePreloadedInternal(reason: reason).whenComplete(() {
-      if (identical(_activePreload, future)) {
+    // 先登记本轮请求，阶段通知触发的调用也能复用它。
+    final preload = Completer<void>();
+    _activePreload = preload.future;
+    preload.complete(
+      _ensurePreloadedInternal(reason: reason).whenComplete(() {
         _activePreload = null;
         preloadStage.value = null;
-      }
-    });
-    _activePreload = future;
-    return future;
+      }),
+    );
+    return preload.future;
   }
 
   Future<bool> ensureBrowserTrust({
@@ -250,7 +234,7 @@ class BrowserTrustCoordinator {
         ).whenComplete(() {
           _completeRequestGate(gateCompleter, false);
           if (_pendingClearanceRefreshReason != null) {
-            _startClearanceRefreshIfLoggedIn(reason: 'browser_trust_settled');
+            _flushPendingClearanceRefresh(reason: 'browser_trust_settled');
           }
           if (identical(_activeBrowserTrust, future)) {
             _activeBrowserTrust = null;
@@ -306,80 +290,147 @@ class BrowserTrustCoordinator {
   }
 
   void _startClearanceRefreshNow({required String reason}) {
+    if (CfChallengeService().isVerifying ||
+        CfChallengeService().inProgressNotifier.value) {
+      _log(
+        'skip cf_clearance refresh while manual CF verification is active: '
+        'reason=$reason',
+      );
+      return;
+    }
     _log('start cf_clearance refresh: reason=$reason');
     CfClearanceRefreshService().start();
   }
 
   Future<void> _ensurePreloadedInternal({required String reason}) async {
-    final nativeTrusted = await _isNativePreloadTrusted();
-    if (nativeTrusted) {
-      _lastPreloadPath = BrowserTrustPreloadPath.native;
-      _log('preload path=native reason=$reason');
+    if (WebViewAdapterSettingsService.instance.effectiveEnabled) {
+      // 兼容模式通过 WebView 适配器（同源轻量页 fetch）拉取原始首页 HTML，
+      // 避免完整渲染首页与抢读 DOM 快照，同时复用统一的 CF 拦截与网络日志链路。
+      preloadStage.value = BrowserTrustPreloadStage.webView;
+      _lastPreloadPath = BrowserTrustPreloadPath.webView;
+      _log('preload path=webview_adapter mode=compatibility reason=$reason');
+      final stopwatch = Stopwatch()..start();
       try {
         await _preload.ensureLoaded();
-        _log('native preload success reason=$reason');
-        _startBrowserTrustAfterNativePreload(reason: reason);
+        _log('startup WebView adapter preload success reason=$reason');
+        _startBrowserTrustAfterPreload(reason: reason);
         return;
       } catch (e) {
-        _log(
-          'trusted native preload failed, switching to startup WebView: $e',
-          level: 'warning',
+        if (!_shouldFallbackFromWebViewPreload(e)) rethrow;
+        _logWebViewPreloadFallback(
+          reason: reason,
+          error: e,
+          elapsedMs: stopwatch.elapsedMilliseconds,
         );
+        preloadStage.value = BrowserTrustPreloadStage.fallback;
       }
-    }
 
-    _log('preload path=startup_webview reason=$reason');
-    preloadStage.value = BrowserTrustPreloadStage.webView;
-    var hydrated = false;
-    final cancellation = BrowserTrustRunCancellation();
-    final hydrateTask = _hydratePreloadThroughWebView(
-      reason: reason,
-      cancellation: cancellation,
-    );
-    final hydrateResult = await runBrowserTrustTaskWithSafeTimeout<bool>(
-      task: hydrateTask,
-      timeout: _webViewPreloadTimeout,
-      cancellation: cancellation,
-    );
-    if (hydrateResult == null) {
-      _log('startup WebView preload timeout', level: 'warning');
-    } else {
-      hydrated = hydrateResult;
-    }
-    if (hydrated) {
-      _lastPreloadPath = BrowserTrustPreloadPath.webView;
-      _log('startup WebView preload success reason=$reason');
-      _startClearanceRefreshIfLoggedIn();
+      _lastPreloadPath = BrowserTrustPreloadPath.native;
+      _log('preload path=native reason=$reason');
+      await _preload.ensureLoaded(skipWebViewAdapter: true);
+      _log('native preload success reason=$reason');
+      _startBrowserTrustAfterPreload(reason: reason);
       return;
     }
 
+    preloadStage.value = BrowserTrustPreloadStage.native;
     _lastPreloadPath = BrowserTrustPreloadPath.native;
-    _log(
-      'startup WebView preload unavailable, fallback native reason=$reason',
-      level: 'warning',
-    );
-    preloadStage.value = BrowserTrustPreloadStage.fallback;
+    _log('preload path=native reason=$reason');
     await _preload.ensureLoaded();
-    _log('fallback native preload success reason=$reason');
-    _startBrowserTrustAfterNativePreload(reason: reason);
+    _log('native preload success reason=$reason');
+    _startBrowserTrustAfterPreload(reason: reason);
   }
 
-  void _startBrowserTrustAfterNativePreload({required String reason}) {
+  /// 兼容模式首页经 WebView 适配器失败时，仅在确认请求已派发到 WebView 适配器
+  /// 且属于通道不可用/传输超时（未拿到服务端 HTTP 响应、非 CF 验证中/验证超时、
+  /// 非已知断网、非主动取消）时回退原生栈。
+  bool _shouldFallbackFromWebViewPreload(Object error) {
+    if (AuthSession().cancelToken.isCancelled) return false;
+    final cf = CfChallengeService();
+    if (cf.isVerifying || cf.inProgressNotifier.value) return false;
+    if (!ConnectivityService().isConnected) return false;
+    if (error is! DioException) return false;
+    if (error.response != null) return false;
+    final inner = error.error;
+    if (inner is CfChallengeException ||
+        inner is RateLimitException ||
+        inner is ServerException ||
+        inner is FormatException ||
+        inner is WebViewAuthCookieBackSyncException) {
+      return false;
+    }
+    if (error.requestOptions.extra[
+            WebViewHttpAdapter.authBackSyncPendingExtraKey] ==
+        true) {
+      return false;
+    }
+    if (DeadlineDio.exceededCfWait(error.requestOptions)) return false;
+    if (error.type == DioExceptionType.cancel &&
+        error.requestOptions.cancelToken?.isCancelled == true &&
+        DeadlineDio.exceededDeadline(error.requestOptions) == null) {
+      return false;
+    }
+    // 仅对已实际分流到 WebView 适配器的失败回退，排除派发前 CookieJar/本地异常。
+    return getRequestAdapterLogName(error.requestOptions) ==
+        AdapterType.webview.name;
+  }
+
+  void _logWebViewPreloadFallback({
+    required String reason,
+    required Object error,
+    required int elapsedMs,
+  }) {
+    final errorType = error is DioException
+        ? error.type.name
+        : error.runtimeType.toString();
+    _log(
+      'startup WebView adapter preload failed ($errorType, ${elapsedMs}ms), '
+      'fallback native reason=$reason',
+      level: 'warning',
+    );
+    LogWriter.instance.write({
+      'timestamp': DateTime.now().toIso8601String(),
+      'level': 'warning',
+      'type': 'network',
+      'event': 'startup_webview_preload_fallback',
+      'message': '兼容模式首页预加载失败，回退原生通道',
+      'reason': reason,
+      'errorType': errorType,
+      'elapsedMs': elapsedMs,
+    });
+  }
+
+  void _startBrowserTrustAfterPreload({required String reason}) {
     if (!_preload.isLoaded) return;
     if (_preload.currentUserSync == null) {
-      _log('skip native preload browser trust settle: not logged in');
+      _log('skip preload browser trust settle: not logged in');
+      // 对齐站点网页端：未登录态也按 sitekey 启动 Turnstile Pre-Clearance，
+      // 让登录与后续匿名浏览提前拿到 cf_clearance。
+      startClearanceRefresh(reason: '$reason:preload_anon');
       return;
     }
 
+    final generation = AuthSession().generation;
+    final deferForCompatFirstScreen =
+        WebViewAdapterSettingsService.instance.effectiveEnabled &&
+        compatPreloadSettleDelayForTest > Duration.zero;
     unawaited(() async {
       try {
+        if (deferForCompatFirstScreen) {
+          await Future<void>.delayed(compatPreloadSettleDelayForTest);
+          if (!AuthSession().isValid(generation) ||
+              !_preload.isLoaded ||
+              _preload.currentUserSync == null) {
+            return;
+          }
+        }
         final synced = await ensureBrowserTrust(
-          reason: '$reason:native_preload_settle',
+          reason: '$reason:preload_settle',
         );
-        _log('native preload browser trust settled=$synced reason=$reason');
+        _log('preload browser trust settled=$synced reason=$reason');
       } catch (e) {
         _log(
-          'native preload browser trust settle failed: $e',
+          'preload browser trust settle failed: $e',
           level: 'warning',
         );
       }
@@ -439,7 +490,7 @@ class BrowserTrustCoordinator {
       'browser trust sync end reason=$reason synced=$synced '
       'elapsedMs=${stopwatch.elapsedMilliseconds}',
     );
-    _startClearanceRefreshIfLoggedIn();
+    _flushPendingClearanceRefresh(reason: 'preload_settled');
     return synced;
   }
 
@@ -548,6 +599,15 @@ class BrowserTrustCoordinator {
 
   Future<void> _primeWebViewCookies({required String reason}) async {
     try {
+      final winEnv = WindowsWebViewEnvironmentService.instance;
+      if (winEnv.isSupported) {
+        await winEnv.initialize();
+        if (winEnv.environment == null) {
+          throw StateError(
+            'Windows WebView2 Environment 未就绪，拒绝在默认 profile 预热 Cookie ($reason)',
+          );
+        }
+      }
       await WebViewCookiePriming.instance.prime(AppConstants.baseUrl);
     } catch (e) {
       _log(
@@ -556,196 +616,6 @@ class BrowserTrustCoordinator {
       );
       rethrow;
     }
-  }
-
-  Future<bool> _hydratePreloadThroughWebView({
-    required String reason,
-    required BrowserTrustRunCancellation cancellation,
-  }) async {
-    final generation = AuthSession().generation;
-    final cancelled = Future.any<void>([
-      cancellation.whenCancelled,
-      SiteWebViewRuntime.instance.interrupted,
-      AuthSession().cancelToken.whenCancel.then<void>((_) {}),
-    ]);
-    BrowserResourceLease<SiteWebView>? lease;
-    const scriptGroup = 'fluxdo_startup_snapshot';
-    try {
-      lease = await SiteWebViewRuntime.instance.acquire(
-        exclusive: true,
-        cancelled: cancelled,
-      );
-      if (cancellation.isCancelled || !lease.isCurrent) return false;
-      await _primeWebViewCookies(reason: '$reason:webview_preload');
-      if (cancellation.isCancelled || !lease.isCurrent) return false;
-      final view = lease.value;
-      final c = view.controller;
-      await c.addUserScript(
-        userScript: UserScript(
-          groupName: scriptGroup,
-          source: _preloadedSnapshotScript,
-          injectionTime: UserScriptInjectionTime.AT_DOCUMENT_START,
-          forMainFrameOnly: true,
-        ),
-      );
-      await view.load(() => _navigateToHome(c));
-      if (cancellation.isCancelled || !lease.isCurrent) return false;
-      _log('startup WebView home loaded, syncing cookies reason=$reason');
-      await _syncCookiesFromController(c, generation);
-      if (cancellation.isCancelled || !lease.isCurrent) return false;
-
-      final html = await _readPreloadedSnapshot(c, cancellation: cancellation);
-      if (cancellation.isCancelled || !lease.isCurrent) return false;
-      final hydrated =
-          html != null &&
-          html.isNotEmpty &&
-          await _preload.hydrateFromHtml(html);
-      if (cancellation.isCancelled || !lease.isCurrent) return false;
-      _log(
-        'startup WebView snapshot html=${html != null && html.isNotEmpty} hydrated=$hydrated reason=$reason',
-        level: hydrated ? 'info' : 'warning',
-      );
-
-      final tToken = await _jar.getTToken();
-      if (tToken != null && tToken.isNotEmpty) {
-        if (cancellation.isCancelled || !lease.isCurrent) return false;
-        _log('startup WebView session bootstrap begin reason=$reason');
-        final bootstrapResult = await WebViewSessionCookieRefreshService
-            .instance
-            .runOnController(
-              c,
-              reason: '$reason:startup_webview',
-              pluginCandidates: _preload.pluginCandidatesSync,
-              isCancelled: () => cancellation.isCancelled || !lease!.isCurrent,
-              cancellationSignal: cancelled,
-            );
-        if (cancellation.isCancelled || !lease.isCurrent) return false;
-        final bootstrapped = bootstrapResult.ok;
-        await _syncCookiesFromController(c, generation);
-        if (cancellation.isCancelled || !lease.isCurrent) return false;
-        final runtimeDetails = await _jar.getCookieDiagnosticsForRequest(
-          Uri.parse(AppConstants.baseUrl),
-          names: const {'_rt'},
-        );
-        final hasRuntimeCookie = runtimeDetails.any(
-          (cookie) => (cookie['valueLength'] as int? ?? 0) > 0,
-        );
-        if (bootstrapped && hasRuntimeCookie) {
-          WebViewSessionCookieRefreshService.instance.markSynced(
-            reason: '$reason:startup_webview',
-            tToken: await _jar.getTToken(),
-            hasRuntimeCookie: hasRuntimeCookie,
-          );
-        }
-        _log('startup WebView session bootstrap end reason=$reason');
-      } else {
-        _log('startup WebView session bootstrap skipped: no _t');
-      }
-
-      return hydrated;
-    } catch (e) {
-      _log('startup WebView preload failed: $e', level: 'warning');
-      return false;
-    } finally {
-      if (lease != null) {
-        try {
-          await lease.value.controller.removeUserScriptsByGroupName(
-            groupName: scriptGroup,
-          );
-          if (lease.isCurrent) await lease.value.resetDocument();
-        } catch (_) {
-          lease.invalidate();
-        } finally {
-          lease.release();
-        }
-      }
-    }
-  }
-
-  Future<void> _navigateToHome(InAppWebViewController controller) async {
-    await controller.loadUrl(
-      urlRequest: URLRequest(
-        url: WebUri(AppConstants.baseUrl),
-        headers: const {
-          'Accept':
-              'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-        },
-      ),
-    );
-  }
-
-  Future<String?> _readPreloadedSnapshot(
-    InAppWebViewController controller, {
-    required BrowserTrustRunCancellation cancellation,
-  }) async {
-    final deadline = DateTime.now().add(_domSnapshotTimeout);
-    while (!cancellation.isCancelled && DateTime.now().isBefore(deadline)) {
-      try {
-        final raw = await controller.evaluateJavascript(
-          source: 'window.__rawPreloaded || null',
-        );
-        if (cancellation.isCancelled) return null;
-        final html = raw?.toString();
-        if (html != null && html.isNotEmpty && html != 'null') {
-          return html;
-        }
-      } catch (_) {}
-      await Future.any<void>([
-        Future<void>.delayed(const Duration(milliseconds: 250)),
-        cancellation.whenCancelled,
-      ]);
-    }
-    return null;
-  }
-
-  Future<void> _syncCookiesFromController(
-    InAppWebViewController controller,
-    int generation,
-  ) async {
-    await BoundarySyncService.instance.syncFromWebView(
-      currentUrl: AppConstants.baseUrl,
-      controller: controller,
-      cookieNames: null,
-      allowLowConfidenceSessionCookies: true,
-      trusted: true,
-      requestGeneration: generation,
-    );
-  }
-
-  Future<bool> _isNativePreloadTrusted() async {
-    if (_clearanceRecentlyRejected) {
-      _log(
-        'native trust check: untrusted, clearance recently rejected by server',
-        level: 'warning',
-      );
-      return false;
-    }
-    if (!_jar.isInitialized) {
-      await _jar.initialize();
-    }
-    final clearance = await _jar.getCanonicalCookie('cf_clearance');
-    if (clearance == null || clearance.value.isEmpty) {
-      _log('native trust check: untrusted, no cf_clearance');
-      return false;
-    }
-    if (!CookieJarService.matchesAppHost(clearance.domain)) {
-      _log(
-        'native trust check: untrusted, domain=${clearance.domain}',
-        level: 'warning',
-      );
-      return false;
-    }
-    final expiresAt = clearance.expiresAt?.toLocal();
-    if (expiresAt == null) {
-      _log('native trust check: trusted, no expires');
-      return true;
-    }
-    final ttl = expiresAt.difference(DateTime.now());
-    final trusted = ttl >= _trustedClearanceMinTtl;
-    _log(
-      'native trust check: trusted=$trusted ttl=${ttl.inSeconds}s expires=${expiresAt.toIso8601String()}',
-    );
-    return trusted;
   }
 
   Future<bool> _isRequestGateTrusted() async {
@@ -786,54 +656,15 @@ class BrowserTrustCoordinator {
     return trusted;
   }
 
-  void _startClearanceRefreshIfLoggedIn({String reason = 'preload_logged_in'}) {
-    if (_preload.currentUserSync != null) {
-      final pendingReason = _pendingClearanceRefreshReason;
-      _pendingClearanceRefreshReason = null;
-      _startClearanceRefreshNow(
-        reason: pendingReason == null ? reason : '$reason:$pendingReason',
-      );
-    } else {
-      _log('skip cf_clearance refresh: not logged in');
-    }
+  void _flushPendingClearanceRefresh({String reason = 'preload_settled'}) {
+    final pendingReason = _pendingClearanceRefreshReason;
+    _pendingClearanceRefreshReason = null;
+    _startClearanceRefreshNow(
+      reason: pendingReason == null ? reason : '$reason:$pendingReason',
+    );
   }
 
   void _log(String message, {String level = 'info'}) {
     CfChallengeLogger.log('[BrowserTrust] $message', level: level);
   }
-
-  String get _preloadedSnapshotScript => '''
-(function() {
-  if (window.__fluxdoPreloadedSnapshotInstalled) return;
-  window.__fluxdoPreloadedSnapshotInstalled = true;
-
-  function capture() {
-    var el = document.querySelector('#data-preloaded, [data-preloaded]');
-    if (!el) return false;
-    var parts = [el.outerHTML];
-    document.querySelectorAll('meta[name]').forEach(function(m) {
-      parts.push(m.outerHTML);
-    });
-    var setup = document.getElementById('data-discourse-setup');
-    if (setup) parts.push(setup.outerHTML);
-    window.__rawPreloaded = parts.join('\\n');
-    return true;
-  }
-
-  if (capture()) return;
-  var observer = new MutationObserver(function() {
-    if (capture()) observer.disconnect();
-  });
-  function observe() {
-    var root = document.documentElement || document;
-    observer.observe(root, { childList: true, subtree: true });
-    capture();
-  }
-  if (document.documentElement) {
-    observe();
-  } else {
-    document.addEventListener('DOMContentLoaded', observe, { once: true });
-  }
-})();
-''';
 }
