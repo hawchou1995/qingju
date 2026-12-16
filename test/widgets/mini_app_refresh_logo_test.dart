@@ -98,17 +98,23 @@ void main() {
   });
 
   for (final brightness in Brightness.values) {
-    testWidgets('rim light stays smooth without corner spurs ($brightness)', (
+    testWidgets('static logo uses single-leaf Q brand palette ($brightness)', (
       tester,
     ) async {
       final boundary = GlobalKey();
       await tester.pumpWidget(
-        MaterialApp(
-          theme: ThemeData(brightness: brightness),
-          home: Center(
-            child: RepaintBoundary(
-              key: boundary,
-              child: const MiniAppRefreshLogo(progress: 1, refreshing: true),
+        MediaQuery(
+          data: const MediaQueryData(disableAnimations: true),
+          child: Directionality(
+            textDirection: TextDirection.ltr,
+            child: Theme(
+              data: ThemeData(brightness: brightness),
+              child: Center(
+                child: RepaintBoundary(
+                  key: boundary,
+                  child: const MiniAppRefreshLogo(progress: 1, refreshing: true),
+                ),
+              ),
             ),
           ),
         ),
@@ -118,59 +124,112 @@ void main() {
             boundary.currentContext!.findRenderObject()!
                 as RenderRepaintBoundary;
         final image = await render.toImage(pixelRatio: 10);
-        final bytes = await image.toByteData(
-          format: ui.ImageByteFormat.rawRgba,
-        );
+        final bytes = await image.toByteData(format: ui.ImageByteFormat.rawRgba);
         image.dispose();
         return bytes!.buffer.asUint8List();
       }))!;
-      // A 40dp mark at 10x gives four pixels per normalized logo unit.
-      // This region contains the left rim between the two horizontal bands,
-      // including the corner the wide light ribbon used to spill into.
-      List<int> leftRim(Uint8List image) => [
-        for (var y = 33 * 4; y < 67 * 4; y++)
-          for (var x = 6 * 4; x < 15 * 4; x++)
-            ...image.sublist((y * 400 + x) * 4, (y * 400 + x) * 4 + 4),
-      ];
-      final initial = await pixels();
-      final baseline = leftRim(initial);
-      // Sample inside the rim rather than its antialiased outer edge. Its
-      // illumination must be continuous around the whole circle, including
-      // twelve and six o'clock, where a half-circle clip left a visible step.
-      List<int> rimLight(Uint8List image) => [
-        for (var degrees = 0; degrees < 360; degrees += 2)
-          image[((((50 + 42.43 * math.sin(degrees * math.pi / 180)) * 4)
-                              .floor() *
-                          400 +
-                      ((50 + 42.43 * math.cos(degrees * math.pi / 180)) * 4)
-                          .floor()) *
-                  4) +
-              3],
-      ];
-      final initialRim = rimLight(initial);
-      for (var frame = 1; frame <= 20; frame++) {
-        await tester.pump(const Duration(milliseconds: 100));
-        final image = await pixels();
-        expect(
-          leftRim(image),
-          orderedEquals(baseline),
-          reason: 'left contour changed at ${frame * 100}ms',
-        );
-        final rim = rimLight(image);
-        for (var i = 0; i < rim.length; i++) {
-          final next = (i + 1) % rim.length;
-          final jump =
-              (rim[next] - initialRim[next]) - (rim[i] - initialRim[i]);
-          expect(
-            jump.abs(),
-            lessThanOrEqualTo(16),
-            reason:
-                'rim has a hard edge at ${i * 2} degrees / ${frame * 100}ms',
-          );
-        }
-      }
+      // 512 viewBox 映射到 40dp × 10 = 400px 图像。
+      const scale = 400 / 512;
+      int at(double x, double y) =>
+          (((y * scale).round() * 400 + (x * scale).round()) * 4);
+      List<int> rgb(Uint8List image, int index) =>
+          image.sublist(index, index + 3);
+      final image = await pixels();
+      final dark = brightness == Brightness.dark;
+      // 叶 #167C50 / #A3D772，Q 环 #E7660B / #FFB044。
+      expect(
+        rgb(image, at(309, 51)),
+        dark ? [0xA3, 0xD7, 0x72] : [0x16, 0x7C, 0x50],
+      );
+      expect(
+        rgb(image, at(80.5, 298)),
+        dark ? [0xFF, 0xB0, 0x44] : [0xE7, 0x66, 0x0B],
+      );
+      // 透明背景：中心镂空与画布角落都没有底板。
+      expect(image[at(256, 256) + 3], 0);
+      expect(image[at(8, 8) + 3], 0);
       await tester.pumpWidget(const SizedBox.shrink());
     });
+
+    testWidgets(
+      'refresh light flows along the Q ring without moving the silhouette ($brightness)',
+      (tester) async {
+        final boundary = GlobalKey();
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: ThemeData(brightness: brightness),
+            home: Center(
+              child: RepaintBoundary(
+                key: boundary,
+                child: const MiniAppRefreshLogo(progress: 1, refreshing: true),
+              ),
+            ),
+          ),
+        );
+        Future<Uint8List> pixels() async => (await tester.runAsync(() async {
+          final render =
+              boundary.currentContext!.findRenderObject()!
+                  as RenderRepaintBoundary;
+          final image = await render.toImage(pixelRatio: 10);
+          final bytes = await image.toByteData(
+            format: ui.ImageByteFormat.rawRgba,
+          );
+          image.dispose();
+          return bytes!.buffer.asUint8List();
+        }))!;
+        const scale = 400 / 512;
+        int at(double x, double y) =>
+            (((y * scale).round() * 400 + (x * scale).round()) * 4);
+        List<int> rgb(Uint8List image, int index) =>
+            image.sublist(index, index + 3);
+        // 沿 Q 圆环中线（圆心 241,298，半径 160.5）每 2° 取一点。
+        List<int> ring(Uint8List image) => [
+          for (var degrees = 0; degrees < 360; degrees += 2)
+            ...rgb(
+              image,
+              at(
+                241 + 160.5 * math.cos(degrees * math.pi / 180),
+                298 + 160.5 * math.sin(degrees * math.pi / 180),
+              ),
+            ),
+        ];
+        final initial = await pixels();
+        final leafIndex = at(309, 51);
+        final holeIndex = at(256, 256);
+        final initialRing = ring(initial);
+        for (var frame = 1; frame <= 20; frame++) {
+          await tester.pump(const Duration(milliseconds: 100));
+          final image = await pixels();
+          expect(
+            rgb(image, leafIndex),
+            orderedEquals(rgb(initial, leafIndex)),
+            reason: 'leaf changed at ${frame * 100}ms',
+          );
+          expect(
+            rgb(image, holeIndex),
+            orderedEquals(rgb(initial, holeIndex)),
+            reason: 'hole changed at ${frame * 100}ms',
+          );
+          final current = ring(image);
+          for (var i = 0; i < current.length; i += 3) {
+            final next = (i + 3) % current.length;
+            final jump =
+                (current[next] - initialRing[next]) -
+                (current[i] - initialRing[i]);
+            expect(
+              jump.abs(),
+              lessThanOrEqualTo(24),
+              reason:
+                  'ring light has a hard edge at ${i ~/ 3 * 2} degrees / '
+                  '${frame * 100}ms',
+            );
+          }
+        }
+        await tester.pump(const Duration(milliseconds: 300));
+        expect(ring(await pixels()), isNot(orderedEquals(initialRing)));
+        await tester.pumpWidget(const SizedBox.shrink());
+      },
+    );
   }
 
   const output = String.fromEnvironment('MINI_APP_MOTION_DIR');
