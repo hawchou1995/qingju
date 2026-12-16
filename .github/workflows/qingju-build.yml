@@ -11,8 +11,9 @@ on:
       - 'windows/**'
       - 'assets/**'
       - 'packages/**'
-      - 'core/net_core/**'
+      - 'core/**'
       - 'pubspec.yaml'
+      - 'mise.toml'
       - '.github/workflows/qingju-build.yml'
   workflow_dispatch:
 
@@ -23,6 +24,13 @@ concurrency:
   group: qingju-${{ github.sha }}
   cancel-in-progress: false
 
+env:
+  # 与 mise.toml 同步：flutter 3.50.2 / rust 1.96.0 / java temurin-21。
+  FLUTTER_VERSION: '3.50.2'
+  RUST_TOOLCHAIN: '1.96.0'
+  # 与 Flutter 3.50.2 的 FlutterExtension.ndkVersion 保持一致（android/app/build.gradle.kts
+  # 使用 flutter.ndkVersion），避免 Gradle 与 cargo-ndk 各自使用不同版本的 NDK。
+  ANDROID_NDK_VERSION: '28.2.13676358'
 jobs:
   build:
     strategy:
@@ -38,19 +46,53 @@ jobs:
           - platform: windows
             os: windows-2022
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 90
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
         with:
           submodules: recursive
+      # ubuntu-latest 可用空间仅 ~14GB，Flutter + NDK + Rust 缓存 + Gradle 产物会写满磁盘。
+      - name: Free disk space
+        if: matrix.platform == 'android'
+        run: |
+          df -h /
+          sudo rm -rf \
+            /usr/share/dotnet \
+            /usr/local/lib/android/sdk/ndk \
+            /opt/ghc \
+            /usr/local/.ghcup \
+            /opt/hostedtoolcache/CodeQL \
+            /usr/share/swift \
+            /usr/local/share/powershell \
+            /usr/local/share/chromium
+          sudo docker image prune --all --force > /dev/null 2>&1 || true
+          df -h /
+      # Git for Windows 2.56+ 移除了自带的 unzip.exe，导致 subosito/flutter-action@v2
+      # 在 Windows 未命中缓存解压 Flutter SDK 时失败。
+      - name: Ensure unzip on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          if (-not (Get-Command unzip -ErrorAction SilentlyContinue)) {
+            choco install unzip -y --no-progress
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            "C:\ProgramData\chocolatey\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          }
       - uses: subosito/flutter-action@v2
         with:
-          flutter-version: '3.50.0'
+          flutter-version: ${{ env.FLUTTER_VERSION }}
           cache: true
+      # 先应用第三方 pub 包本地补丁，再解析依赖；flutterw 导入的 CLI 界面依赖 dart_console。
+      - name: Install Flutter dependencies
+        run: |
+          dart tool/package_patch.dart
+          flutter pub get
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: core/net_core
+          workspaces: core
           key: qingju-${{ matrix.platform }}
       - name: Android Java
         if: matrix.platform == 'android'
@@ -63,15 +105,65 @@ jobs:
         run: |
           rustup target add aarch64-linux-android
           cargo install cargo-ndk --locked
+          sudo apt-get update && sudo apt-get install -y cmake
+      - name: Setup Android NDK
+        if: matrix.platform == 'android'
+        uses: android-actions/setup-android@v3
+        with:
+          packages: 'ndk;${{ env.ANDROID_NDK_VERSION }}'
+      - name: Configure Android NDK path
+        if: matrix.platform == 'android'
+        run: |
+          ndk_path="${ANDROID_HOME}/ndk/${ANDROID_NDK_VERSION}"
+          test -d "${ndk_path}"
+          echo "ANDROID_NDK_HOME=${ndk_path}" >> "${GITHUB_ENV}"
+          echo "ANDROID_NDK_ROOT=${ndk_path}" >> "${GITHUB_ENV}"
       - name: Windows NASM
         if: matrix.platform == 'windows'
-        shell: pwsh
-        run: |
-          choco install nasm -y --no-progress
-          'C:\Program Files\NASM' >> $env:GITHUB_PATH
+        uses: ilammy/setup-nasm@v1
       - name: Apple Rust
         if: matrix.platform == 'ios' || matrix.platform == 'macos'
         run: rustup target add aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios aarch64-apple-darwin x86_64-apple-darwin
+      # 镜像默认 Xcode 为 16.4（MacOSX15.5 / iOS 18.5 SDK），缺少插件所需的新 API：
+      # - video_player_avfoundation 2.12.4：AVAsyncProperty.load(_:isolation:)
+      # - workmanager_apple 0.9.11：BGContinuedProcessingTask（iOS 26 SDK）
+      # 故显式选取镜像已安装的 Xcode 26.x；候选按新到旧固定枚举，全部缺失时明确报错。
+      - name: Select Xcode 26
+        if: matrix.platform == 'ios' || matrix.platform == 'macos'
+        run: |
+          set -euo pipefail
+          selected=""
+          for candidate in \
+            /Applications/Xcode_26.3.app \
+            /Applications/Xcode_26.2.app \
+            /Applications/Xcode_26.1.1.app \
+            /Applications/Xcode_26.0.1.app; do
+            if [ -d "${candidate}" ]; then
+              selected="${candidate}"
+              break
+            fi
+          done
+          if [ -z "${selected}" ]; then
+            echo '::error::镜像未安装 Xcode 26.x，无法编译依赖 26 SDK 的插件'
+            ls -d /Applications/Xcode*.app || true
+            exit 1
+          fi
+          sudo xcode-select -s "${selected}"
+          echo "DEVELOPER_DIR=${selected}" >> "${GITHUB_ENV}"
+          echo "已选用 ${selected}"
+          xcodebuild -version
+          echo "macOS SDK: $(xcrun --sdk macosx --show-sdk-version)"
+          if [ "${{ matrix.platform }}" = "ios" ]; then
+            echo "iOS SDK: $(xcrun --sdk iphoneos --show-sdk-version)"
+          fi
+      - name: Configure Git for CocoaPods
+        if: matrix.platform == 'ios' || matrix.platform == 'macos'
+        run: git config --global url."https://x-access-token:${{ github.token }}@github.com/".insteadOf "https://github.com/"
+      - name: Configure macOS package authentication
+        if: matrix.platform == 'macos'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/ci/macos/setup_package_auth.sh
       - name: Prepare
         run: dart tool/project_prep.dart app
       - name: Verify site boundary
@@ -99,6 +191,7 @@ jobs:
         if: matrix.platform == 'android'
         run: |
           mkdir -p dist
+          unzip -l build/app/outputs/flutter-apk/app-debug.apk | grep -q "lib/arm64-v8a/libfluxdo_core.so"
           cp build/app/outputs/flutter-apk/app-debug.apk dist/qingju-android-arm64-debug.apk
       - name: Package iOS
         if: matrix.platform == 'ios'
@@ -114,6 +207,8 @@ jobs:
           mkdir -p dist
           app=$(find build/macos/Build/Products/Release -maxdepth 1 -name '*.app' -print -quit)
           test -n "$app"
+          test -f "$app/Contents/Frameworks/libfluxdo_core.dylib"
+          codesign --verify --deep --strict "$app"
           ditto -c -k --sequesterRsrc --keepParent "$app" dist/qingju-macos-arm64-adhoc.zip
       - name: Package Windows
         if: matrix.platform == 'windows'
@@ -121,6 +216,7 @@ jobs:
         run: |
           New-Item -ItemType Directory dist -Force
           if (!(Test-Path build/windows/x64/runner/Release/qingju.exe)) { throw '应用未生成' }
+          if (!(Test-Path build/windows/x64/runner/Release/native/fluxdo_core.dll)) { throw '缺少 native/fluxdo_core.dll' }
           Compress-Archive -Path build/windows/x64/runner/Release/* -DestinationPath dist/qingju-windows-x64.zip
       - name: Package Linux
         if: matrix.platform == 'linux'

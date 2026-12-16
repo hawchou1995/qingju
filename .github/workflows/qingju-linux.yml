@@ -7,8 +7,9 @@ on:
       - 'lib/**'
       - 'linux/**'
       - 'scripts/ci/linux/**'
-      - 'core/net_core/**'
+      - 'core/**'
       - 'pubspec.yaml'
+      - 'mise.toml'
       - '.github/workflows/qingju-linux.yml'
   workflow_dispatch:
 
@@ -19,10 +20,13 @@ concurrency:
   group: qingju-linux-${{ github.sha }}
   cancel-in-progress: false
 
+env:
+  FLUTTER_VERSION: '3.50.2'
+  RUST_TOOLCHAIN: '1.96.0'
 jobs:
   linux:
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 120
     env:
       # 便于诊断编译失败：需要时置为 --verbose。
       FLUXDO_LINUX_BUILD_FLAGS: ${{ vars.FLUXDO_LINUX_BUILD_FLAGS }}
@@ -33,13 +37,19 @@ jobs:
       - name: Build Linux in Arch with WPE
         run: |
           docker run --rm -v "$GITHUB_WORKSPACE:/project" -w /project \
-            -e FLUTTER_VERSION=3.50.0 -e FLUXDO_LINUX_BUILD_FLAGS="$FLUXDO_LINUX_BUILD_FLAGS" \
+            -e FLUTTER_VERSION="${FLUTTER_VERSION}" \
+            -e RUST_TOOLCHAIN="${RUST_TOOLCHAIN}" \
+            -e FLUXDO_LINUX_BUILD_FLAGS="$FLUXDO_LINUX_BUILD_FLAGS" \
             archlinux:base-20260906.0.587075 bash scripts/ci/linux/qingju_container.sh
           sudo chown -R "$(id -u):$(id -g)" .artifacts build
           mkdir -p dist
           cp .artifacts/linux/fluxdo-linux-bundle.tar.gz dist/qingju-linux-x64.tar.gz
           sha256sum dist/qingju-linux-x64.tar.gz > dist/SHA256SUMS.txt
-          printf 'commit=%s\nplatform=linux-x64\n' "$GITHUB_SHA" > dist/BUILD.txt
+          {
+            echo "commit=$GITHUB_SHA"
+            echo "platform=linux-x64"
+            echo "run=$GITHUB_RUN_ID"
+          } > dist/BUILD.txt
       - uses: actions/upload-artifact@v4
         with:
           name: qingju-linux

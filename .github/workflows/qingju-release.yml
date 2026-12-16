@@ -4,8 +4,8 @@ name: 青橘 Release 构建与发布
 # - 只有 `qingju-v*` 标签或手动 workflow_dispatch 会进入本流水线，任何分支 push
 #   都不会触发（上游 build.yaml 只响应 `v*`，青橘标签不会误触发上游发版）。
 # - 标签 push 只构建：五端产物上传为 artifact，不创建 Release、不打标签。
-# - 只有手动运行并显式选择 `publish` 才会运行 publish job；正式发布（0.2.34 起）
-#   由验证过 build-only 产物的 `gh release create` 单独完成，复用这些 artifact。
+# - 只有手动运行并显式选择 `publish` 才会运行 publish job；正式发布由验收过
+#   build-only 产物的 `gh release create` 单独完成，复用这些 artifact。
 # - 版本号没有默认值：未填写时取 `pubspec.yaml` 的版本，且必须与 pubspec 完全一致。
 on:
   push:
@@ -36,6 +36,13 @@ concurrency:
   group: qingju-release-${{ github.ref }}
   cancel-in-progress: false
 
+env:
+  # 与 mise.toml 同步：flutter 3.50.2 / rust 1.96.0 / java temurin-21。
+  FLUTTER_VERSION: '3.50.2'
+  RUST_TOOLCHAIN: '1.96.0'
+  # 与 Flutter 3.50.2 的 FlutterExtension.ndkVersion 保持一致（android/app/build.gradle.kts
+  # 使用 flutter.ndkVersion），避免 Gradle 与 cargo-ndk 各自使用不同版本的 NDK。
+  ANDROID_NDK_VERSION: '28.2.13676358'
 jobs:
   version:
     name: 校验版本
@@ -91,7 +98,7 @@ jobs:
           submodules: recursive
       - uses: subosito/flutter-action@v2
         with:
-          flutter-version: '3.50.0'
+          flutter-version: ${{ env.FLUTTER_VERSION }}
           cache: true
       - name: 安装 Linux 桌面前置依赖（GTK/X11/XI 头文件 + pkg-config）
         run: |
@@ -100,6 +107,10 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             libgtk-3-dev libx11-dev libxi-dev pkg-config ninja-build clang
           pkg-config --exists gtk+-3.0 x11 xi
+      - name: Install Flutter dependencies
+        run: |
+          dart tool/package_patch.dart
+          flutter pub get
       - name: 生成 i18n 与依赖
         run: dart tool/project_prep.dart test
       - name: 校验 i18n 生成结果
@@ -139,21 +150,55 @@ jobs:
           - platform: windows
             os: windows-2022
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 90
+    timeout-minutes: 120
     env:
       QINGJU_RELEASE_TAG: ${{ needs.version.outputs.tag }}
     steps:
       - uses: actions/checkout@v4
         with:
           submodules: recursive
+      # ubuntu-latest 可用空间仅 ~14GB，Flutter + NDK + Rust 缓存 + Gradle 产物会写满磁盘。
+      - name: Free disk space
+        if: matrix.platform == 'android'
+        run: |
+          df -h /
+          sudo rm -rf \
+            /usr/share/dotnet \
+            /usr/local/lib/android/sdk/ndk \
+            /opt/ghc \
+            /usr/local/.ghcup \
+            /opt/hostedtoolcache/CodeQL \
+            /usr/share/swift \
+            /usr/local/share/powershell \
+            /usr/local/share/chromium
+          sudo docker image prune --all --force > /dev/null 2>&1 || true
+          df -h /
+      # Git for Windows 2.56+ 移除了自带的 unzip.exe，导致 subosito/flutter-action@v2
+      # 在 Windows 未命中缓存解压 Flutter SDK 时失败。
+      - name: Ensure unzip on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          if (-not (Get-Command unzip -ErrorAction SilentlyContinue)) {
+            choco install unzip -y --no-progress
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            "C:\ProgramData\chocolatey\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          }
       - uses: subosito/flutter-action@v2
         with:
-          flutter-version: '3.50.0'
+          flutter-version: ${{ env.FLUTTER_VERSION }}
           cache: true
+      # 先应用第三方 pub 包本地补丁，再解析依赖；flutterw 导入的 CLI 界面依赖 dart_console。
+      - name: Install Flutter dependencies
+        run: |
+          dart tool/package_patch.dart
+          flutter pub get
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: core/net_core
+          workspaces: core
           key: qingju-release-${{ matrix.platform }}
       - name: Android Java
         if: matrix.platform == 'android'
@@ -186,12 +231,22 @@ jobs:
         run: |
           rustup target add aarch64-linux-android
           cargo install cargo-ndk --locked
+          sudo apt-get update && sudo apt-get install -y cmake
+      - name: Setup Android NDK
+        if: matrix.platform == 'android'
+        uses: android-actions/setup-android@v3
+        with:
+          packages: 'ndk;${{ env.ANDROID_NDK_VERSION }}'
+      - name: Configure Android NDK path
+        if: matrix.platform == 'android'
+        run: |
+          ndk_path="${ANDROID_HOME}/ndk/${ANDROID_NDK_VERSION}"
+          test -d "${ndk_path}"
+          echo "ANDROID_NDK_HOME=${ndk_path}" >> "${GITHUB_ENV}"
+          echo "ANDROID_NDK_ROOT=${ndk_path}" >> "${GITHUB_ENV}"
       - name: Windows NASM
         if: matrix.platform == 'windows'
-        shell: pwsh
-        run: |
-          choco install nasm -y --no-progress
-          'C:\Program Files\NASM' >> $env:GITHUB_PATH
+        uses: ilammy/setup-nasm@v1
       # 镜像默认 Xcode 为 16.4（MacOSX15.5 / iOS 18.5 SDK），缺少插件所需的新 API：
       # - video_player_avfoundation 2.12.4：AVAsyncProperty.load(_:isolation:)
       # - workmanager_apple 0.9.11：BGContinuedProcessingTask（iOS 26 SDK）
@@ -224,6 +279,14 @@ jobs:
           if [ "${{ matrix.platform }}" = "ios" ]; then
             echo "iOS SDK: $(xcrun --sdk iphoneos --show-sdk-version)"
           fi
+      - name: Configure Git for CocoaPods
+        if: matrix.platform == 'ios' || matrix.platform == 'macos'
+        run: git config --global url."https://x-access-token:${{ github.token }}@github.com/".insteadOf "https://github.com/"
+      - name: Configure macOS package authentication
+        if: matrix.platform == 'macos'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/ci/macos/setup_package_auth.sh
       - name: Apple Rust
         if: matrix.platform == 'ios' || matrix.platform == 'macos'
         run: rustup target add aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios aarch64-apple-darwin x86_64-apple-darwin
@@ -248,6 +311,7 @@ jobs:
         if: matrix.platform == 'android'
         run: |
           mkdir -p dist
+          unzip -l build/app/outputs/flutter-apk/app-debug.apk | grep -q "lib/arm64-v8a/libfluxdo_core.so"
           cp build/app/outputs/flutter-apk/app-debug.apk dist/qingju-android-arm64-debug.apk
       - name: Package iOS
         if: matrix.platform == 'ios'
@@ -263,6 +327,8 @@ jobs:
           mkdir -p dist
           app=$(find build/macos/Build/Products/Release -maxdepth 1 -name '*.app' -print -quit)
           test -n "$app"
+          test -f "$app/Contents/Frameworks/libfluxdo_core.dylib"
+          codesign --verify --deep --strict "$app"
           ditto -c -k --sequesterRsrc --keepParent "$app" dist/qingju-macos-arm64-adhoc.zip
       - name: Package Windows
         if: matrix.platform == 'windows'
@@ -270,6 +336,7 @@ jobs:
         run: |
           New-Item -ItemType Directory dist -Force
           if (!(Test-Path build/windows/x64/runner/Release/qingju.exe)) { throw '应用未生成' }
+          if (!(Test-Path build/windows/x64/runner/Release/native/fluxdo_core.dll)) { throw '缺少 native/fluxdo_core.dll' }
           Compress-Archive -Path build/windows/x64/runner/Release/* -DestinationPath dist/qingju-windows-x64.zip
       - name: Hash and provenance
         shell: pwsh
@@ -294,7 +361,7 @@ jobs:
     name: 构建 linux
     needs: [version, preflight]
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 120
     env:
       QINGJU_RELEASE_TAG: ${{ needs.version.outputs.tag }}
       # 便于诊断编译失败：需要时置为 --verbose。
@@ -306,7 +373,9 @@ jobs:
       - name: Build Linux in Arch with WPE
         run: |
           docker run --rm -v "$GITHUB_WORKSPACE:/project" -w /project \
-            -e FLUTTER_VERSION=3.50.0 -e FLUXDO_LINUX_BUILD_FLAGS="$FLUXDO_LINUX_BUILD_FLAGS" \
+            -e FLUTTER_VERSION="${FLUTTER_VERSION}" \
+            -e RUST_TOOLCHAIN="${RUST_TOOLCHAIN}" \
+            -e FLUXDO_LINUX_BUILD_FLAGS="$FLUXDO_LINUX_BUILD_FLAGS" \
             archlinux:base-20260906.0.587075 bash scripts/ci/linux/qingju_container.sh
           sudo chown -R "$(id -u):$(id -g)" .artifacts build
           mkdir -p dist
@@ -314,7 +383,11 @@ jobs:
           [[ "$version" =~ ^[0-9]+(\.[0-9]+){2,3}$ ]] || { echo '发布标签版本格式无效'; exit 1; }
           cp .artifacts/linux/fluxdo-linux-bundle.tar.gz "dist/qingju-$version-linux-x64.tar.gz"
           sha256sum "dist/qingju-$version-linux-x64.tar.gz" > "dist/SHA256SUMS-linux.txt"
-          printf 'commit=%s\nplatform=linux-x64\n' "$GITHUB_SHA" > "dist/BUILD-linux.txt"
+          {
+            echo "commit=$GITHUB_SHA"
+            echo "platform=linux-x64"
+            echo "run=$GITHUB_RUN_ID"
+          } > "dist/BUILD-linux.txt"
       - uses: actions/upload-artifact@v4
         with:
           name: release-linux
@@ -356,7 +429,7 @@ jobs:
           prerelease: ${{ inputs.prerelease }}
           generate_release_notes: true
           body: |
-            青橘社区（qingju.me）第三方客户端，基于 FluxDO（GPL-3.0）二开。
+            青橘社区官方客户端，基于 FluxDO（GPL-3.0）独立开发，保留原作者署名与 GPL-3.0；青橘不是 FluxDO 官方产品。
 
             - Android：ARM64 debug 测试签名 APK，可侧载。
             - iOS：无签名 IPA，需自备证书重签。
