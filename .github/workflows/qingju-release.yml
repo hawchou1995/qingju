@@ -141,7 +141,12 @@ jobs:
         run: |
           flutter test --no-pub \
             test/services/network/cookie/app_cookie_manager_test.dart \
-            test/services/webview_session_cookie_refresh_service_test.dart
+            test/services/network/cookie/boundary_sync_clearance_test.dart \
+            test/services/network/cookie/cookie_jar_delete_webview_cookie_test.dart \
+            test/services/webview_session_cookie_refresh_service_test.dart \
+            test/services/webview_session_diagnostics_test.dart
+      - name: 日志策略回归
+        run: flutter test --no-pub test/services/log/log_policy_test.dart
       - name: 升级与更新回归
         run: |
           flutter test --no-pub \

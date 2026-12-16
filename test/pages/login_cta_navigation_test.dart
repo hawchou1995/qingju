@@ -17,10 +17,12 @@ import 'package:fluxdo/pages/profile_page.dart';
 import 'package:fluxdo/providers/core_providers.dart';
 import 'package:fluxdo/providers/theme_provider.dart';
 import 'package:fluxdo/services/discourse/discourse_service.dart';
+import 'package:fluxdo/services/webview_settings.dart';
 import 'package:fluxdo/theme/app_theme.dart';
 import 'package:fluxdo/theme/theme_resolver.dart';
 
 import '../support/cf_test_platform.dart' show CfTestCookieManager;
+import '../support/webview_test_resources.dart';
 
 /// 未登录资料页的登录按钮要真的能把用户带到青橘登录页，并且那里实际请求的是
 /// `https://qingju.me/login`。这里点真实的生产按钮（`ProfilePage` →
@@ -36,6 +38,9 @@ void main() {
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
+
+    await prepareTestWebViewResources();
+    WebViewSettings.debugWebViewVersionReader = () async => '109.0.5414.123';
 
     // Cookie 预热与本机插件通道不在被测范围：给一个临时目录即可。
     const pathProvider = MethodChannel('plugins.flutter.io/path_provider');

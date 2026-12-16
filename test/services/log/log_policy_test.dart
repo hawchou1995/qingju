@@ -137,6 +137,24 @@ void main() {
     expect(scoped, contains('"invalidLines":1'));
     expect(LogPolicy.export(content, fullHistory: true), contains('previous'));
   });
+  test('空日志与坏行导出仍是逐行可解析的严格 JSONL，不产生空行', () {
+    final empty = LogPolicy.export('');
+    final emptyLines = const LineSplitter().convert(empty);
+    expect(emptyLines, hasLength(1));
+    final emptyHeader = jsonDecode(emptyLines.single) as Map<String, dynamic>;
+    expect(emptyHeader['_header'], 'diagnostic_summary');
+    expect(emptyHeader['entries'], 0);
+    expect(emptyHeader['invalidLines'], 0);
+
+    // 坏行（含输入中的空行）只计入 invalidLines，不吞掉、也不额外制造无法解析的空行。
+    final malformed = LogPolicy.export('not-json\n\n');
+    final malformedLines = const LineSplitter().convert(malformed);
+    expect(malformedLines, hasLength(1));
+    final malformedHeader =
+        jsonDecode(malformedLines.single) as Map<String, dynamic>;
+    expect(malformedHeader['entries'], 0);
+    expect(malformedHeader['invalidLines'], 2);
+  });
   test('超大字段有上限且保留关联标识', () {
     final row = LogPolicy.normalize({
       'traceId': 'trace',

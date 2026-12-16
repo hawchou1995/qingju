@@ -169,6 +169,8 @@ class LogPolicy {
       );
     }
     final prefix = headers.map((header) => '${jsonEncode(sanitize(header))}\n').join();
-    return '$prefix${jsonEncode({'_header': 'diagnostic_summary', 'schemaVersion': 2, 'sessionId': sessionId, 'scope': fullHistory ? 'retained_history' : 'current_session', 'entries': rows.length, 'levels': levels, 'events': events, 'invalidLines': invalid})}\n${rows.map(jsonEncode).join('\n')}\n';
+    final body = rows.map(jsonEncode).join('\n');
+    // 空正文不能再补一个换行：导出必须是逐行可解析的 JSONL，空行会被严格解析方判为坏行。
+    return '$prefix${jsonEncode({'_header': 'diagnostic_summary', 'schemaVersion': 2, 'sessionId': sessionId, 'scope': fullHistory ? 'retained_history' : 'current_session', 'entries': rows.length, 'levels': levels, 'events': events, 'invalidLines': invalid})}\n${body.isEmpty ? '' : '$body\n'}';
   }
 }
