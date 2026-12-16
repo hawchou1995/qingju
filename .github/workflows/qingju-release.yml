@@ -131,6 +131,40 @@ jobs:
             test/pages/webview_login_branding_test.dart \
             test/pages/login_cta_navigation_test.dart \
             test/widgets/login_localization_test.dart
+      - name: 品牌与启动回归
+        run: |
+          flutter test --no-pub \
+            test/widgets/preheat_logo_test.dart \
+            test/widgets/preheat_gate_test.dart \
+            test/widgets/mini_app_refresh_logo_test.dart
+      - name: Cookie 会话回归
+        run: |
+          flutter test --no-pub \
+            test/services/network/cookie/app_cookie_manager_test.dart \
+            test/services/webview_session_cookie_refresh_service_test.dart
+      - name: 升级与更新回归
+        run: |
+          flutter test --no-pub \
+            test/services/update_service_test.dart \
+            test/services/apk_download_service_test.dart \
+            test/services/windows_update_service_test.dart \
+            test/services/macos_update_service_test.dart
+      - name: 网络核心与恢复回归
+        run: |
+          flutter test --no-pub \
+            test/services/network/core/net_core_config_test.dart \
+            test/services/network/core/net_core_transport_error_test.dart \
+            test/services/network/core/network_health_monitor_test.dart \
+            test/services/network/adapters/platform_adapter_test.dart \
+            test/services/network/network_lifecycle_coordinator_test.dart \
+            test/services/message_bus_network_recovery_test.dart
+      - name: 书签回归
+        run: |
+          flutter test --no-pub \
+            test/providers/bookmarks_provider_test.dart \
+            test/providers/bookmarks_reconciler_test.dart \
+            test/storage/bookmark_cache_dao_test.dart \
+            test/services/webdav_bookmark_sync_service_test.dart
       - name: 架构守卫测试
         run: flutter test --no-pub test/architecture
 
