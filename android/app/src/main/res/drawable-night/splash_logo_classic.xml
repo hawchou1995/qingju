@@ -12,67 +12,43 @@
             <group
                 android:translateX="90"
                 android:translateY="90"
-                android:scaleX="1.00000000"
-                android:scaleY="1.00000000">
-                <path
-                    android:name="circle_fill"
-                    android:fillColor="#F8AD38"
-                    android:fillAlpha="0"
-                    android:pathData="M54,30 A28,28,0,1,0,54.1,30 Z" />
+                android:scaleX="0.21093750"
+                android:scaleY="0.21093750">
                 <path
                     android:name="leaf_fill"
-                    android:fillColor="#A4CE72"
+                    android:fillColor="#A3D772"
                     android:fillAlpha="0"
-                    android:pathData="M52,32 C53.3333,18.6667,62,14.6667,78,20 C75.3333,30.6667,66.6667,34.6667,52,32 Z" />
+                    android:pathData="M229,77 A118,118,0,0,1,389,25 A118,118,0,0,1,229,77 Z" />
                 <path
-                    android:name="inner_fill"
-                    android:fillColor="#FFD475"
+                    android:name="body_fill"
+                    android:fillColor="#FFB044"
+                    android:fillType="evenOdd"
                     android:fillAlpha="0"
-                    android:pathData="M54,37 A21,21,0,1,0,54.1,37 Z" />
-                <path
-                    android:name="circle_stroke"
-                    android:strokeColor="#F0F0F3"
-                    android:strokeWidth="2.5"
-                    android:strokeLineCap="round"
-                    android:strokeLineJoin="round"
-                    android:trimPathEnd="0"
-                    android:pathData="M54,30 A28,28,0,1,0,54.1,30 Z" />
+                    android:pathData="M350.043,459.662 A195,195,0,1,1,400.735,409.847 A157,157,0,0,0,463,449 C467,451,467,453,463,455 A130,130,0,0,1,350.043,459.662 Z M313.271,401.213 A126,126,0,1,1,355.195,351.25 A118,118,0,0,0,285,335 C281.6667,335.6667,281.3333,337.3333,284,340 A174,174,0,0,1,313.271,401.213 Z" />
                 <path
                     android:name="leaf_stroke"
                     android:strokeColor="#F0F0F3"
-                    android:strokeWidth="2.5"
+                    android:strokeWidth="11.8519"
                     android:strokeLineCap="round"
                     android:strokeLineJoin="round"
                     android:trimPathEnd="0"
-                    android:pathData="M52,32 C53.3333,18.6667,62,14.6667,78,20 C75.3333,30.6667,66.6667,34.6667,52,32" />
+                    android:pathData="M229,77 A118,118,0,0,1,389,25 A118,118,0,0,1,229,77 Z" />
                 <path
-                    android:name="inner_stroke"
+                    android:name="body_stroke"
                     android:strokeColor="#F0F0F3"
-                    android:strokeWidth="2.5"
+                    android:strokeWidth="11.8519"
                     android:strokeLineCap="round"
                     android:strokeLineJoin="round"
                     android:trimPathEnd="0"
-                    android:pathData="M54,37 A21,21,0,1,0,54.1,37 Z" />
+                    android:pathData="M350.043,459.662 A195,195,0,1,1,400.735,409.847 A157,157,0,0,0,463,449 C467,451,467,453,463,455 A130,130,0,0,1,350.043,459.662 Z" />
             </group>
         </vector>
     </aapt:attr>
-    <target android:name="circle_fill">
-        <aapt:attr name="android:animation">
-            <objectAnimator
-                android:propertyName="fillAlpha"
-                android:startOffset="450"
-                android:duration="210"
-                android:valueFrom="0"
-                android:valueTo="1"
-                android:valueType="floatType"
-                android:interpolator="@interpolator/splash_motion_fill" />
-        </aapt:attr>
-    </target>
     <target android:name="leaf_fill">
         <aapt:attr name="android:animation">
             <objectAnimator
                 android:propertyName="fillAlpha"
-                android:startOffset="520"
+                android:startOffset="360"
                 android:duration="200"
                 android:valueFrom="0"
                 android:valueTo="1"
@@ -80,38 +56,16 @@
                 android:interpolator="@interpolator/splash_motion_fill" />
         </aapt:attr>
     </target>
-    <target android:name="inner_fill">
+    <target android:name="body_fill">
         <aapt:attr name="android:animation">
             <objectAnimator
                 android:propertyName="fillAlpha"
-                android:startOffset="640"
-                android:duration="200"
+                android:startOffset="560"
+                android:duration="280"
                 android:valueFrom="0"
                 android:valueTo="1"
                 android:valueType="floatType"
                 android:interpolator="@interpolator/splash_motion_fill" />
-        </aapt:attr>
-    </target>
-    <target android:name="circle_stroke">
-        <aapt:attr name="android:animation">
-            <set>
-                <objectAnimator
-                    android:propertyName="trimPathEnd"
-                    android:startOffset="0"
-                    android:duration="450"
-                    android:valueFrom="0"
-                    android:valueTo="1"
-                    android:valueType="floatType"
-                    android:interpolator="@interpolator/splash_motion_stroke" />
-                <objectAnimator
-                    android:propertyName="strokeAlpha"
-                    android:startOffset="840"
-                    android:duration="160"
-                    android:valueFrom="1"
-                    android:valueTo="0"
-                    android:valueType="floatType"
-                    android:interpolator="@interpolator/splash_motion_stroke_fade" />
-            </set>
         </aapt:attr>
     </target>
     <target android:name="leaf_stroke">
@@ -119,8 +73,8 @@
             <set>
                 <objectAnimator
                     android:propertyName="trimPathEnd"
-                    android:startOffset="200"
-                    android:duration="220"
+                    android:startOffset="0"
+                    android:duration="320"
                     android:valueFrom="0"
                     android:valueTo="1"
                     android:valueType="floatType"
@@ -136,13 +90,13 @@
             </set>
         </aapt:attr>
     </target>
-    <target android:name="inner_stroke">
+    <target android:name="body_stroke">
         <aapt:attr name="android:animation">
             <set>
                 <objectAnimator
                     android:propertyName="trimPathEnd"
-                    android:startOffset="300"
-                    android:duration="220"
+                    android:startOffset="140"
+                    android:duration="480"
                     android:valueFrom="0"
                     android:valueTo="1"
                     android:valueType="floatType"

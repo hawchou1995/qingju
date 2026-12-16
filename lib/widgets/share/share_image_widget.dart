@@ -89,7 +89,7 @@ class ShareImageWidget extends ConsumerWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 // Logo
-                _buildLogo(textColor),
+                _buildLogo(textColor, isDark),
                 const SizedBox(height: 16),
 
                 // 标题
@@ -129,13 +129,15 @@ class ShareImageWidget extends ConsumerWidget {
     );
   }
 
-  Widget _buildLogo(Color textColor) {
+  Widget _buildLogo(Color textColor, bool isDark) {
     return Row(
       children: [
-        const SizedBox(
+        SizedBox(
           width: 28,
           height: 28,
-          child: AppSvgAsset('assets/logo.svg'),
+          child: AppSvgAsset(
+            isDark ? 'assets/logo_modern.svg' : 'assets/logo.svg',
+          ),
         ),
         const SizedBox(width: 8),
         Text(

@@ -1,28 +1,36 @@
 import 'dart:io';
 import 'dart:math' as math;
+import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 
-/// 原生启动屏守卫（Android 12+ 的 `SplashTheme.Classic` / `SplashTheme.Modern`）。
+/// 青橘品牌守卫（无框单叶金 Q）。
 ///
-/// 这几份 drawable 由 `tool/gen_splash_motion.dart` 从
-/// `tool/splash_motion/logo_motion.json` 生成，过去曾整块沿用旧版标志，
-/// 导致 Android 12+ 原生启动屏与启动图标、Flutter 启动页不是同一个标志。
-/// 这里不比对生成结果是否最新（那是 `just splash-motion-check`），而是校验
-/// 语义：四份资源存在且被对应主题引用、几何就是启动图标的青橘矢量、
-/// 完整落在画布与动效安全区内、日夜配色有足够对比、原生动效保留。
+/// 原生启动屏 `splash_logo_*` 由 `tool/gen_splash_motion.dart` 从
+/// `tool/splash_motion/logo_motion.json` 与受 git 跟踪的品牌源图
+/// `tool/brand/qingju.svg` / `qingju_dark.svg` 生成；自适应图标前景、单色层
+/// 与位图由 `tool/generate_qingju_icons.py` 从同一批源图生成。
+/// 这里校验语义：几何就是品牌源图、classic/modern 以配色区分、完整落在
+/// 画布与安全区内、原生动效保留、各平台图标格式与不透明底色正确。
 void main() {
   const res = 'android/app/src/main/res';
-  const launcherForeground = '$res/drawable/ic_launcher_foreground.xml';
+  const masterLight = 'tool/brand/qingju.svg';
+  const masterDark = 'tool/brand/qingju_dark.svg';
 
-  /// 青橘标志的三个填色：橘色果身、绿色叶片、浅色果心。
-  const brandFills = ['#F8AD38', '#A4CE72', '#FFD475'];
+  // 品牌母版配色
+  const lightBody = '#E7660B';
+  const lightLeaf = '#167C50';
+  const darkBody = '#FFB044';
+  const darkLeaf = '#A3D772';
 
-  /// 288dp 画布里 logo 占 108dp 居中；Android 12 的图标安全区是以画布中心为
-  /// 圆心、直径 192dp 的圆，超出部分会被系统裁掉。
+  // Android 12+ 启动屏：288dp 画布，logo 居中占 108dp，安全区半径 96dp。
   const canvas = 288.0;
   const logoInset = 90.0;
   const safeRadius = 96.0;
+
+  // Android 自适应图标：108dp 画布，关键内容收进直径 66dp 的安全圆。
+  const adaptiveCanvas = 108.0;
+  const adaptiveSafeRadius = 33.0;
 
   List<String> splashLogos() => [
     for (final night in [false, true])
@@ -30,9 +38,52 @@ void main() {
         '$res/drawable${night ? '-night' : ''}/splash_logo_$style.xml',
   ];
 
-  /// [night] 传 `''` 或 `'-night'`，直接拼在 drawable 目录名后面。
   String readSplash(String night, String style) =>
       File('$res/drawable$night/splash_logo_$style.xml').readAsStringSync();
+
+  Map<String, String> masterPaths(String svg) {
+    final text = File(svg).readAsStringSync();
+    final tags = RegExp(
+      r'<path\b[^>]*>',
+    ).allMatches(text).map((m) => m.group(0)!).toList();
+    String? attr(String tag, String name) =>
+        RegExp('$name="([^"]*)"').firstMatch(tag)?.group(1);
+    final body = tags.firstWhere(
+      (t) => (attr(t, 'fill-rule') ?? '').toLowerCase() == 'evenodd',
+    );
+    final leaf = tags.firstWhere((t) => t != body);
+    return {
+      'leaf': _normalizePath(attr(leaf, 'd')!),
+      'body': _normalizePath(attr(body, 'd')!),
+    };
+  }
+
+  Map<String, String> fillPaths(String xml) {
+    final out = <String, String>{};
+    for (final chunk in xml.split('<path')) {
+      final name = RegExp(r'android:name="(\w+)"').firstMatch(chunk)?.group(1);
+      final color = RegExp(r'android:fillColor="(#\w+)"').firstMatch(chunk);
+      final data = RegExp(r'android:pathData="([^"]+)"').firstMatch(chunk);
+      if (name == null || color == null || data == null) continue;
+      out[name] = _normalizePath(data.group(1)!);
+      out['${name}_color'] = color.group(1)!;
+    }
+    return out;
+  }
+
+  test('品牌母版为无框单叶金 Q（无底板）', () {
+    for (final svg in [masterLight, masterDark]) {
+      final text = File(svg).readAsStringSync();
+      expect(text, contains('350.043 459.662'));
+      expect(text, isNot(contains('<rect')));
+    }
+    final light = File(masterLight).readAsStringSync().toUpperCase();
+    expect(light, contains(lightBody));
+    expect(light, contains(lightLeaf));
+    final dark = File(masterDark).readAsStringSync().toUpperCase();
+    expect(dark, contains(darkBody));
+    expect(dark, contains(darkLeaf));
+  });
 
   test('日夜 × 经典/现代四份启动屏资源都被对应主题引用', () {
     for (final night in ['', '-night']) {
@@ -43,9 +94,7 @@ void main() {
         expect(block, isNotNull, reason: 'values$night-v31 缺少 SplashTheme.$style');
         expect(
           block,
-          contains(
-            '@drawable/splash_logo_${style.toLowerCase()}',
-          ),
+          contains('@drawable/splash_logo_${style.toLowerCase()}'),
           reason: 'SplashTheme.$style 应引用同名的青橘标志 drawable',
         );
         expect(
@@ -57,36 +106,45 @@ void main() {
     }
     for (final path in splashLogos()) {
       expect(File(path).existsSync(), isTrue, reason: '$path 缺失');
-      expect(
-        File(path).readAsStringSync(),
-        contains('<animated-vector'),
-        reason: '$path 应仍是描线动画，不能退化成静态图',
-      );
+      final text = File(path).readAsStringSync();
+      expect(text, contains('<animated-vector'), reason: '$path 应仍是描线动画');
+      expect(text, contains('android:fillType="evenOdd"'), reason: '$path 果身应镂空');
     }
   });
 
-  test('四份启动屏的填色几何就是启动图标的青橘矢量', () {
-    final launcher = _fillPaths(File(launcherForeground).readAsStringSync());
-    expect(
-      launcher.keys.toSet(),
-      brandFills.toSet(),
-      reason: '启动图标应包含橘色果身、绿色叶片与浅色果心三层填色',
-    );
-    for (final path in splashLogos()) {
-      final splash = _fillPaths(File(path).readAsStringSync());
-      expect(
-        splash.keys.toSet(),
-        brandFills.toSet(),
-        reason: '$path 的填色应是与启动图标一致的青橘三色',
-      );
-      for (final color in brandFills) {
-        expect(
-          splash[color],
-          launcher[color],
-          reason:
-              '$path 的 $color 层应与 $launcherForeground 使用同一段路径坐标，'
-              '复用已可用的 Android 矢量而不是另画一份',
-        );
+  test('四份启动屏的填色几何就是品牌母版的无框金 Q', () {
+    final light = masterPaths(masterLight);
+    final dark = masterPaths(masterDark);
+    final expected = <String, Map<String, String>>{
+      'drawable/splash_logo_classic.xml': {
+        'leaf': light['leaf']!,
+        'leaf_color': lightLeaf,
+        'body': light['body']!,
+        'body_color': lightBody,
+      },
+      'drawable-night/splash_logo_classic.xml': {
+        'leaf': dark['leaf']!,
+        'leaf_color': darkLeaf,
+        'body': dark['body']!,
+        'body_color': darkBody,
+      },
+      'drawable/splash_logo_modern.xml': {
+        'leaf': dark['leaf']!,
+        'leaf_color': darkLeaf,
+        'body': dark['body']!,
+        'body_color': darkBody,
+      },
+      'drawable-night/splash_logo_modern.xml': {
+        'leaf': dark['leaf']!,
+        'leaf_color': darkLeaf,
+        'body': dark['body']!,
+        'body_color': darkBody,
+      },
+    };
+    for (final entry in expected.entries) {
+      final fills = fillPaths(File('$res/${entry.key}').readAsStringSync());
+      for (final key in entry.value.keys) {
+        expect(fills[key], entry.value[key], reason: '${entry.key} 的 $key 应来自品牌母版');
       }
     }
   });
@@ -95,34 +153,23 @@ void main() {
     for (final path in splashLogos()) {
       final text = File(path).readAsStringSync();
       final transform = _groupTransform(text);
-      expect(
-        transform.scale,
-        1.0,
-        reason: '$path 应把 108 单位 viewBox 按 1:1 映射到 108dp',
-      );
+      expect(transform.scaleX, transform.scaleY, reason: '$path 不应被非等比拉伸');
       expect(
         [transform.dx, transform.dy],
         [logoInset, logoInset],
-        reason: '$path 应把标志居中放进 ${canvas.toInt()}dp 画布',
+        reason: '$path 应把 512 单位 viewBox 居中放进 288dp 画布',
       );
-
       final extent = _extent(text);
-      expect(
-        extent.width,
-        greaterThan(30),
-        reason: '$path 的标志不应是空白或退化形状',
-      );
-      // 标志在画布坐标系里的实际范围：viewBox 单位 × 缩放 + 平移。
-      final left = extent.left * transform.scale + transform.dx;
-      final right = extent.right * transform.scale + transform.dx;
-      final top = extent.top * transform.scale + transform.dy;
-      final bottom = extent.bottom * transform.scale + transform.dy;
+      expect(extent.width, greaterThan(60), reason: '$path 的标志不应退化');
+      final left = extent.left * transform.scaleX + transform.dx;
+      final right = extent.right * transform.scaleX + transform.dx;
+      final top = extent.top * transform.scaleY + transform.dy;
+      final bottom = extent.bottom * transform.scaleY + transform.dy;
       expect(
         [left, top, right, bottom].every((v) => v >= 0 && v <= canvas),
         isTrue,
         reason: '$path 的标志超出 ${canvas.toInt()}dp 画布：$extent',
       );
-      // 命中测试四角，确保没有被 Android 12 的图标安全区裁切。
       final center = canvas / 2;
       for (final corner in [
         [left, top],
@@ -136,13 +183,13 @@ void main() {
         expect(
           distance,
           lessThanOrEqualTo(safeRadius),
-          reason: '$path 的标志 "$corner" 落在系统裁切区，启动屏会被切掉一角',
+          reason: '$path 的标志 "$corner" 落在系统裁切区',
         );
       }
     }
   });
 
-  test('日夜配色对比足够，描线颜色随主题切换', () {
+  test('日夜配色对比足够，classic 随主题切换而 modern 始终深底配色', () {
     final backgrounds = <String, String>{
       for (final night in ['', '-night'])
         night: _hexColor(
@@ -153,24 +200,42 @@ void main() {
     expect(backgrounds[''], '#F8F9FF');
     expect(backgrounds['-night'], '#111418');
 
+    final expectations = <String, Map<String, String>>{
+      '': {
+        'classic': '$lightBody/$lightLeaf',
+        'modern': '$darkBody/$darkLeaf',
+      },
+      '-night': {
+        'classic': '$darkBody/$darkLeaf',
+        'modern': '$darkBody/$darkLeaf',
+      },
+    };
     for (final night in ['', '-night']) {
       for (final style in ['classic', 'modern']) {
         final text = readSplash(night, style);
-        final fills = _fillPaths(text).keys.toSet();
-        expect(fills, brandFills.toSet(), reason: 'values$night 的 $style 配色应保持青橘');
-        // 果身是标志主体轮廓，必须在启动屏底色上可辨认；旧版纯色标志
-        // （#F0F0F0 / #F0F0F3）在浅色底上对比只有 1.08，等于看不见。
+        final fills = fillPaths(text);
+        final pair = '${fills['body_color']}/${fills['leaf_color']}';
         expect(
-          _contrast('#F8AD38', backgrounds[night]!),
-          greaterThan(1.5),
-          reason: '$style 的橘色果身在 values$night 底色 ${backgrounds[night]} 上对比不足',
+          pair,
+          expectations[night]![style],
+          reason: 'values$night 的 $style 配色应为 ${expectations[night]![style]}',
         );
         expect(
           text,
-          contains(
-            'android:strokeColor="${night.isEmpty ? '#1C1C1E' : '#F0F0F3'}"',
-          ),
+          contains('android:strokeColor="${night.isEmpty ? '#1C1C1E' : '#F0F0F3'}"'),
           reason: 'values$night 的描线颜色应跟随亮/暗主题',
+        );
+      }
+      final minContrast = night.isEmpty ? 1.5 : 3.0;
+      for (final color in [
+        if (night.isEmpty) ...[lightBody, lightLeaf]
+        else ...[darkBody, darkLeaf],
+        if (night.isEmpty) ...[darkBody, darkLeaf],
+      ]) {
+        expect(
+          _contrast(color, backgrounds[night]!),
+          greaterThan(minContrast),
+          reason: '$color 在 values$night 底色 ${backgrounds[night]} 上对比不足',
         );
       }
     }
@@ -197,10 +262,158 @@ void main() {
       }
       expect(
         RegExp(r'<target android:name="\w+_(fill|stroke)">').allMatches(text),
-        hasLength(6),
-        reason: '$path 应对三层填色与三层描线各有一个动画目标',
+        hasLength(4),
+        reason: '$path 应对叶片与果身各有一份填色与描线动画目标',
       );
     }
+  });
+
+  test('Android 自适应前景与单色层来自品牌母版并收进安全圆', () {
+    final light = masterPaths(masterLight);
+    final dark = masterPaths(masterDark);
+    final variants = <String, ({String leaf, String leafColor, String body, String bodyColor})>{
+      'drawable/ic_launcher_foreground.xml': (
+        leaf: light['leaf']!,
+        leafColor: lightLeaf,
+        body: light['body']!,
+        bodyColor: lightBody,
+      ),
+      'drawable-night/ic_launcher_foreground.xml': (
+        leaf: dark['leaf']!,
+        leafColor: darkLeaf,
+        body: dark['body']!,
+        bodyColor: darkBody,
+      ),
+      'drawable/ic_launcher_modern_light_foreground.xml': (
+        leaf: dark['leaf']!,
+        leafColor: darkLeaf,
+        body: dark['body']!,
+        bodyColor: darkBody,
+      ),
+      'drawable/ic_launcher_modern_foreground.xml': (
+        leaf: dark['leaf']!,
+        leafColor: darkLeaf,
+        body: dark['body']!,
+        bodyColor: darkBody,
+      ),
+    };
+    for (final entry in variants.entries) {
+      final text = File('$res/${entry.key}').readAsStringSync();
+      expect(text, contains('android:viewportWidth="108"'));
+      expect(text, contains('android:fillType="evenOdd"'));
+      final fills = fillPaths(text);
+      expect(fills['leaf'], entry.value.leaf, reason: '${entry.key} 叶片几何');
+      expect(fills['body'], entry.value.body, reason: '${entry.key} 果身几何');
+      expect(fills['leaf_color'], entry.value.leafColor);
+      expect(fills['body_color'], entry.value.bodyColor);
+
+      final transform = _groupTransform(text);
+      expect(transform.scaleX, transform.scaleY);
+      final extent = _extent(text);
+      for (final corner in [
+        [extent.left, extent.top],
+        [extent.right, extent.top],
+        [extent.left, extent.bottom],
+        [extent.right, extent.bottom],
+      ]) {
+        final x = corner[0] * transform.scaleX + transform.dx;
+        final y = corner[1] * transform.scaleY + transform.dy;
+        final distance = math.sqrt(
+          math.pow(x - adaptiveCanvas / 2, 2) +
+              math.pow(y - adaptiveCanvas / 2, 2),
+        );
+        expect(
+          distance,
+          lessThanOrEqualTo(adaptiveSafeRadius + 0.6),
+          reason: '${entry.key} 的标志角落在自适应图标安全圆外（$distance dp）',
+        );
+      }
+    }
+
+    for (final rel in [
+      'drawable/ic_launcher_monochrome.xml',
+      'drawable-night/ic_launcher_monochrome.xml',
+      'drawable/ic_launcher_modern_monochrome.xml',
+    ]) {
+      final text = File('$res/$rel').readAsStringSync();
+      final fills = fillPaths(text);
+      expect(fills['leaf_color'], '#FFFFFFFF', reason: '$rel 单色层应为纯白');
+      expect(fills['body_color'], '#FFFFFFFF', reason: '$rel 单色层应为纯白');
+      expect(text, contains('android:fillType="evenOdd"'));
+      expect(fills['body'], dark['body']);
+    }
+
+    final values = File('$res/values/ic_launcher_background.xml').readAsStringSync();
+    final night = File('$res/values-night/ic_launcher_background.xml').readAsStringSync();
+    expect(values, contains('name="ic_launcher_background">#FFFFFF<'));
+    expect(values, contains('name="ic_launcher_dark_background">#111418<'));
+    expect(values, contains('name="ic_launcher_modern_background">#152A22<'));
+    expect(values, contains('name="ic_launcher_modern_light_background">#214E35<'));
+    expect(night, contains('name="ic_launcher_background">#111418<'));
+    expect(night, contains('name="ic_launcher_modern_background">#152A22<'));
+  });
+
+  test('五平台图标格式与强制底色正确', () {
+    const opaque = <String, List<int>>{
+      'ios/Runner/Assets.xcassets/AppIcon.appiconset/AppIcon-Light-1024x1024.png': [1024, 1024],
+      'ios/Runner/Assets.xcassets/AppIcon.appiconset/AppIcon-Dark-1024x1024.png': [1024, 1024],
+      'ios/Runner/Assets.xcassets/ModernIcon.appiconset/ModernIcon-Light-1024x1024.png': [1024, 1024],
+      'ios/Runner/Assets.xcassets/ModernIcon.appiconset/ModernIcon-Dark-1024x1024.png': [1024, 1024],
+      'assets/images/icon_default_preview.png': [256, 256],
+      'assets/images/icon_default_dark_preview.png': [256, 256],
+      'assets/images/icon_modern_preview.png': [256, 256],
+      'assets/images/icon_modern_light_preview.png': [256, 256],
+      'web/favicon.png': [32, 32],
+      'web/icons/Icon-192.png': [192, 192],
+      'web/icons/Icon-512.png': [512, 512],
+      'web/icons/Icon-maskable-192.png': [192, 192],
+      'web/icons/Icon-maskable-512.png': [512, 512],
+      'android/app/src/main/res/mipmap-mdpi/ic_launcher.png': [48, 48],
+      'android/app/src/main/res/mipmap-xxxhdpi/ic_launcher.png': [192, 192],
+      'android/app/src/main/res/mipmap-night-xxxhdpi/ic_launcher.png': [192, 192],
+      'android/app/src/main/res/mipmap-xxxhdpi/ic_launcher_modern.png': [192, 192],
+      'android/app/src/main/res/mipmap-night-xxxhdpi/ic_launcher_modern.png': [192, 192],
+    };
+    for (final entry in opaque.entries) {
+      final bytes = File(entry.key).readAsBytesSync();
+      final (w, h, colorType) = _pngInfo(bytes);
+      expect([w, h], entry.value, reason: '${entry.key} 尺寸');
+      expect(colorType, 2, reason: '${entry.key} 应为不透明 RGB（无 alpha）');
+    }
+    const rounded = <String, List<int>>{
+      'macos/Runner/Assets.xcassets/AppIcon.appiconset/app_icon_16.png': [16, 16],
+      'macos/Runner/Assets.xcassets/AppIcon.appiconset/app_icon_1024.png': [1024, 1024],
+      'linux/runner/qingju.png': [256, 256],
+    };
+    for (final entry in rounded.entries) {
+      final bytes = File(entry.key).readAsBytesSync();
+      final (w, h, colorType) = _pngInfo(bytes);
+      expect([w, h], entry.value, reason: '${entry.key} 尺寸');
+      expect(colorType, 6, reason: '${entry.key} 应为圆角透明 RGBA');
+    }
+    // Windows ICO：16/32/48/64/96/128/256 七帧。
+    final ico = File('windows/runner/resources/app_icon.ico').readAsBytesSync();
+    final data = ByteData.sublistView(ico);
+    expect(data.getUint16(0, Endian.little), 0);
+    expect(data.getUint16(2, Endian.little), 1);
+    final count = data.getUint16(4, Endian.little);
+    final sizes = <int>{};
+    for (var i = 0; i < count; i++) {
+      final width = ico[6 + i * 16];
+      sizes.add(width == 0 ? 256 : width);
+    }
+    expect(sizes, {16, 32, 48, 64, 96, 128, 256});
+  });
+
+  test('Web 清单与入口为青橘品牌', () {
+    final manifest = File('web/manifest.json').readAsStringSync();
+    expect(manifest, contains('"name": "青橘"'));
+    expect(manifest, contains('"short_name": "青橘"'));
+    expect(manifest, contains('"theme_color": "#214E35"'));
+    expect(manifest, contains('"background_color": "#FFFFFF"'));
+    final html = File('web/index.html').readAsStringSync();
+    expect(html, contains('<title>青橘</title>'));
+    expect(html, isNot(contains('FluxDO')));
   });
 }
 
@@ -213,27 +426,25 @@ String? _styleBlock(String xml, String name) {
   return match?.group(1);
 }
 
-/// 解析所有带 `android:fillColor` 的 path，返回 颜色 → 绝对坐标路径。
-Map<String, String> _fillPaths(String xml) {
-  final out = <String, String>{};
-  for (final chunk in xml.split('<path')) {
-    final color = RegExp(r'android:fillColor="(#\w+)"').firstMatch(chunk);
-    final data = RegExp(r'android:pathData="([^"]+)"').firstMatch(chunk);
-    if (color == null || data == null) continue;
-    out[color.group(1)!] = _normalizePath(data.group(1)!);
-  }
-  return out;
+(int, int, int) _pngInfo(Uint8List bytes) {
+  final data = ByteData.sublistView(bytes);
+  return (
+    data.getUint32(16),
+    data.getUint32(20),
+    bytes[25], // IHDR color type: 2=RGB, 6=RGBA
+  );
 }
 
 class _Transform {
-  const _Transform(this.dx, this.dy, this.scale);
+  const _Transform(this.dx, this.dy, this.scaleX, this.scaleY);
   final double dx;
   final double dy;
-  final double scale;
+  final double scaleX;
+  final double scaleY;
 }
 
 _Transform _groupTransform(String xml) {
-  final group = RegExp(r'<group\b[^>]*>').firstMatch(xml)?.group(0);
+  final group = RegExp(r'<group\b[^>]*>', dotAll: true).firstMatch(xml)?.group(0);
   expect(group, isNotNull, reason: '缺少 <group> 变换');
   double attr(String name) {
     final match = RegExp('android:$name="(-?[\\d.]+)"').firstMatch(group!);
@@ -241,13 +452,15 @@ _Transform _groupTransform(String xml) {
     return double.parse(match!.group(1)!);
   }
 
-  final scaleX = attr('scaleX');
-  final scaleY = attr('scaleY');
-  expect(scaleX, scaleY, reason: '标志不应被非等比拉伸');
-  return _Transform(attr('translateX'), attr('translateY'), scaleX);
+  return _Transform(
+    attr('translateX'),
+    attr('translateY'),
+    attr('scaleX'),
+    attr('scaleY'),
+  );
 }
 
-/// 把路径解析成绝对坐标命令，与生成器（tool/gen_splash_motion.dart）一致。
+/// 把路径解析成绝对坐标命令，与生成器一致（Q 换算为等价三次曲线）。
 List<String> _commands(String d) {
   final tokens = RegExp(
     r'[MmLlHhVvCcQqAaZz]|[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?',
@@ -325,7 +538,6 @@ List<String> _commands(String d) {
         }
       case 'Q':
         {
-          // 二次贝塞尔换算成等价三次曲线，启动图标里就有一段 Q。
           var qx = next(), qy = next();
           var x = next(), y = next();
           if (rel) {
@@ -336,9 +548,7 @@ List<String> _commands(String d) {
           }
           final c1x = cx + 2 / 3 * (qx - cx), c1y = cy + 2 / 3 * (qy - cy);
           final c2x = x + 2 / 3 * (qx - x), c2y = y + 2 / 3 * (qy - y);
-          out.add(
-            'C${n(c1x)},${n(c1y)},${n(c2x)},${n(c2y)},${n(x)},${n(y)}',
-          );
+          out.add('C${n(c1x)},${n(c1y)},${n(c2x)},${n(c2y)},${n(x)},${n(y)}');
           cx = x;
           cy = y;
         }
@@ -351,10 +561,7 @@ List<String> _commands(String d) {
             x += cx;
             y += cy;
           }
-          out.add(
-            'A${n(rx)},${n(ry)},${n(rot)},${n(large)},${n(sweep)},'
-            '${n(x)},${n(y)}',
-          );
+          out.add('A${n(rx)},${n(ry)},${n(rot)},${n(large)},${n(sweep)},${n(x)},${n(y)}');
           cx = x;
           cy = y;
         }
@@ -368,13 +575,7 @@ List<String> _commands(String d) {
   return out;
 }
 
-/// 收尾的 Z 只影响描边是否闭合，填色本来就自动闭合，比对时去掉以免同一段
-/// 几何因为写不写 Z 被判成两个形状。
-String _normalizePath(String d) {
-  final parts = _commands(d);
-  if (parts.isNotEmpty && parts.last == 'Z') parts.removeLast();
-  return parts.join(' ');
-}
+String _normalizePath(String d) => _commands(d).join(' ');
 
 class _Extent {
   const _Extent(this.left, this.top, this.right, this.bottom);
@@ -390,7 +591,7 @@ class _Extent {
       '(${right.toStringAsFixed(1)}, ${bottom.toStringAsFixed(1)})';
 }
 
-/// 路径包围盒（viewBox 单位）。圆弧按起止点与半径保守外扩，避免漏算圆的体积。
+/// 路径包围盒（viewBox 单位）。圆弧按起止点与半径保守外扩。
 _Extent _extent(String xml) {
   var left = double.infinity, top = double.infinity;
   var right = -double.infinity, bottom = -double.infinity;
@@ -429,8 +630,6 @@ _Extent _extent(String xml) {
           final rx = args[0], ry = args[1];
           final large = args[3] != 0, sweep = args[4] != 0;
           final x = args[5], y = args[6];
-          // 端点参数化求圆心：沿弦中垂线有两个候选，按 large/sweep 选定，
-          // 再看圆心 ± 半径，这样整圆的真实体积不会漏算。
           final r = math.max(rx, ry);
           final dx = x - cx, dy = y - cy;
           final d = math.sqrt(dx * dx + dy * dy);

@@ -1,11 +1,11 @@
 {
-    "name": "FluxDO",
-    "short_name": "FluxDO",
+    "name": "青橘",
+    "short_name": "青橘",
     "start_url": ".",
     "display": "standalone",
-    "background_color": "#0175C2",
-    "theme_color": "#0175C2",
-    "description": "A new Flutter project.",
+    "background_color": "#FFFFFF",
+    "theme_color": "#214E35",
+    "description": "青橘社区官方客户端",
     "orientation": "portrait-primary",
     "prefer_related_applications": false,
     "icons": [

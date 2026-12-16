@@ -75,7 +75,9 @@ class _FloatingLogoState extends State<FloatingLogo>
           SizedBox(
             width: widget.size,
             height: widget.size,
-            child: const AppSvgAsset('assets/logo.svg'),
+            child: AppSvgAsset(
+              isDark ? 'assets/logo_modern.svg' : 'assets/logo.svg',
+            ),
           ),
         ],
       ),

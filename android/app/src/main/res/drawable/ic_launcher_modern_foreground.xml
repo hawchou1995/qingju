@@ -1,1 +1,21 @@
-<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108"><path android:fillColor="#F8AD38" android:pathData="M54,30a28,28 0 1,0 0.1,0z"/><path android:fillColor="#A4CE72" android:pathData="M52,32 Q54,12 78,20 Q74,36 52,32"/><path android:fillColor="#FFD475" android:pathData="M54,37a21,21 0 1,0 0.1,0z"/></vector>
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 由 tool/generate_qingju_icons.py 根据 tool/brand/qingju_dark.svg 生成，勿手改。 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <group
+        android:translateX="27.5522"
+        android:translateY="27.9332"
+        android:scaleX="0.103312"
+        android:scaleY="0.103312">
+        <path
+            android:fillColor="#A3D772"
+            android:pathData="M229,77 A118,118,0,0,1,389,25 A118,118,0,0,1,229,77 Z" />
+        <path
+            android:fillColor="#FFB044"
+            android:fillType="evenOdd"
+            android:pathData="M350.043,459.662 A195,195,0,1,1,400.735,409.847 A157,157,0,0,0,463,449 C467,451,467,453,463,455 A130,130,0,0,1,350.043,459.662 Z M313.271,401.213 A126,126,0,1,1,355.195,351.25 A118,118,0,0,0,285,335 C281.6667,335.6667,281.3333,337.3333,284,340 A174,174,0,0,1,313.271,401.213 Z" />
+    </group>
+</vector>

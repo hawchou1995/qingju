@@ -242,11 +242,15 @@ class _AboutPageState extends State<AboutPage> {
         children: [
           const SizedBox(height: 40),
           // Logo Header
-          const Center(
+          Center(
             child: SizedBox(
               width: 100,
               height: 100,
-              child: AppSvgAsset('assets/logo.svg'),
+              child: AppSvgAsset(
+                theme.brightness == Brightness.dark
+                    ? 'assets/logo_modern.svg'
+                    : 'assets/logo.svg',
+              ),
             ),
           ),
           const SizedBox(height: 24),

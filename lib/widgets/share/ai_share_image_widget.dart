@@ -71,7 +71,7 @@ class AiShareImageWidget extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 // Logo + AI 助手标识
-                _buildHeader(textColor),
+                _buildHeader(textColor, isDark),
                 const SizedBox(height: 16),
 
                 // 话题标题
@@ -120,13 +120,15 @@ class AiShareImageWidget extends StatelessWidget {
     );
   }
 
-  Widget _buildHeader(Color textColor) {
+  Widget _buildHeader(Color textColor, bool isDark) {
     return Row(
       children: [
-        const SizedBox(
+        SizedBox(
           width: 28,
           height: 28,
-          child: AppSvgAsset('assets/logo.svg'),
+          child: AppSvgAsset(
+            isDark ? 'assets/logo_modern.svg' : 'assets/logo.svg',
+          ),
         ),
         const SizedBox(width: 8),
         Text(

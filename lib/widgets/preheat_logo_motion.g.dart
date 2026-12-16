@@ -32,163 +32,247 @@ const Color logoMotionStrokeLight = Color(0xFF1C1C1E);
 const Color logoMotionStrokeDark = Color(0xFFF0F0F3);
 
 final LogoMotionSpec classicLogoMotion = LogoMotionSpec(
-  viewBox: const Rect.fromLTWH(0, 0, 108, 108),
-  bodyCenter: const Offset(54, 58),
-  bodyRadius: 28.0,
+  viewBox: const Rect.fromLTWH(0, 0, 512, 512),
+  bodyCenter: const Offset(241, 298),
+  bodyRadius: 195.0,
   shapes: [
-    LogoMotionShape(
-      id: 'circle',
-      isBody: true,
-      fillPath: Path()
-        ..moveTo(54, 30)
-        ..arcToPoint(
-          const Offset(54.1, 30),
-          radius: const Radius.circular(28),
-          largeArc: true,
-          clockwise: false,
-        )
-        ..close(),
-      fillLight: const Color(0xFFF8AD38),
-      fillDark: const Color(0xFFF8AD38),
-      fillStart: 0.45,
-      fillEnd: 0.66,
-      strokePath: Path()
-        ..moveTo(54, 30)
-        ..arcToPoint(
-          const Offset(54.1, 30),
-          radius: const Radius.circular(28),
-          largeArc: true,
-          clockwise: false,
-        )
-        ..close(),
-      strokeStart: 0.0,
-      strokeEnd: 0.45,
-    ),
     LogoMotionShape(
       id: 'leaf',
       fillPath: Path()
-        ..moveTo(52, 32)
-        ..cubicTo(53.3333, 18.6667, 62, 14.6667, 78, 20)
-        ..cubicTo(75.3333, 30.6667, 66.6667, 34.6667, 52, 32)
+        ..moveTo(229, 77)
+        ..arcToPoint(
+          const Offset(389, 25),
+          radius: const Radius.circular(118),
+          largeArc: false,
+          clockwise: true,
+        )
+        ..arcToPoint(
+          const Offset(229, 77),
+          radius: const Radius.circular(118),
+          largeArc: false,
+          clockwise: true,
+        )
         ..close(),
-      fillLight: const Color(0xFFA4CE72),
-      fillDark: const Color(0xFFA4CE72),
-      fillStart: 0.52,
-      fillEnd: 0.72,
+      fillLight: const Color(0xFF167C50),
+      fillDark: const Color(0xFFA3D772),
+      fillStart: 0.36,
+      fillEnd: 0.56,
       strokePath: Path()
-        ..moveTo(52, 32)
-        ..cubicTo(53.3333, 18.6667, 62, 14.6667, 78, 20)
-        ..cubicTo(75.3333, 30.6667, 66.6667, 34.6667, 52, 32),
-      strokeStart: 0.2,
-      strokeEnd: 0.42,
+        ..moveTo(229, 77)
+        ..arcToPoint(
+          const Offset(389, 25),
+          radius: const Radius.circular(118),
+          largeArc: false,
+          clockwise: true,
+        )
+        ..arcToPoint(
+          const Offset(229, 77),
+          radius: const Radius.circular(118),
+          largeArc: false,
+          clockwise: true,
+        )
+        ..close(),
+      strokeStart: 0.0,
+      strokeEnd: 0.32,
     ),
     LogoMotionShape(
-      id: 'inner',
+      id: 'body',
+      isBody: true,
       fillPath: Path()
-        ..moveTo(54, 37)
+        ..moveTo(350.043, 459.662)
         ..arcToPoint(
-          const Offset(54.1, 37),
-          radius: const Radius.circular(21),
+          const Offset(400.735, 409.847),
+          radius: const Radius.circular(195),
           largeArc: true,
+          clockwise: true,
+        )
+        ..arcToPoint(
+          const Offset(463, 449),
+          radius: const Radius.circular(157),
+          largeArc: false,
           clockwise: false,
         )
-        ..close(),
-      fillLight: const Color(0xFFFFD475),
-      fillDark: const Color(0xFFFFD475),
-      fillStart: 0.64,
+        ..cubicTo(467, 451, 467, 453, 463, 455)
+        ..arcToPoint(
+          const Offset(350.043, 459.662),
+          radius: const Radius.circular(130),
+          largeArc: false,
+          clockwise: true,
+        )
+        ..close()
+        ..moveTo(313.271, 401.213)
+        ..arcToPoint(
+          const Offset(355.195, 351.25),
+          radius: const Radius.circular(126),
+          largeArc: true,
+          clockwise: true,
+        )
+        ..arcToPoint(
+          const Offset(285, 335),
+          radius: const Radius.circular(118),
+          largeArc: false,
+          clockwise: false,
+        )
+        ..cubicTo(281.6667, 335.6667, 281.3333, 337.3333, 284, 340)
+        ..arcToPoint(
+          const Offset(313.271, 401.213),
+          radius: const Radius.circular(174),
+          largeArc: false,
+          clockwise: true,
+        )
+        ..close()
+        ..fillType = PathFillType.evenOdd,
+      fillLight: const Color(0xFFE7660B),
+      fillDark: const Color(0xFFFFB044),
+      fillStart: 0.56,
       fillEnd: 0.84,
       strokePath: Path()
-        ..moveTo(54, 37)
+        ..moveTo(350.043, 459.662)
         ..arcToPoint(
-          const Offset(54.1, 37),
-          radius: const Radius.circular(21),
+          const Offset(400.735, 409.847),
+          radius: const Radius.circular(195),
           largeArc: true,
+          clockwise: true,
+        )
+        ..arcToPoint(
+          const Offset(463, 449),
+          radius: const Radius.circular(157),
+          largeArc: false,
           clockwise: false,
         )
+        ..cubicTo(467, 451, 467, 453, 463, 455)
+        ..arcToPoint(
+          const Offset(350.043, 459.662),
+          radius: const Radius.circular(130),
+          largeArc: false,
+          clockwise: true,
+        )
         ..close(),
-      strokeStart: 0.3,
-      strokeEnd: 0.52,
+      strokeStart: 0.14,
+      strokeEnd: 0.62,
     ),
   ],
 );
 
 final LogoMotionSpec modernLogoMotion = LogoMotionSpec(
-  viewBox: const Rect.fromLTWH(0, 0, 108, 108),
-  bodyCenter: const Offset(54, 58),
-  bodyRadius: 28.0,
+  viewBox: const Rect.fromLTWH(0, 0, 512, 512),
+  bodyCenter: const Offset(241, 298),
+  bodyRadius: 195.0,
   shapes: [
-    LogoMotionShape(
-      id: 'circle',
-      isBody: true,
-      fillPath: Path()
-        ..moveTo(54, 30)
-        ..arcToPoint(
-          const Offset(54.1, 30),
-          radius: const Radius.circular(28),
-          largeArc: true,
-          clockwise: false,
-        )
-        ..close(),
-      fillLight: const Color(0xFFF8AD38),
-      fillDark: const Color(0xFFF8AD38),
-      fillStart: 0.45,
-      fillEnd: 0.66,
-      strokePath: Path()
-        ..moveTo(54, 30)
-        ..arcToPoint(
-          const Offset(54.1, 30),
-          radius: const Radius.circular(28),
-          largeArc: true,
-          clockwise: false,
-        )
-        ..close(),
-      strokeStart: 0.0,
-      strokeEnd: 0.45,
-    ),
     LogoMotionShape(
       id: 'leaf',
       fillPath: Path()
-        ..moveTo(52, 32)
-        ..cubicTo(53.3333, 18.6667, 62, 14.6667, 78, 20)
-        ..cubicTo(75.3333, 30.6667, 66.6667, 34.6667, 52, 32)
+        ..moveTo(229, 77)
+        ..arcToPoint(
+          const Offset(389, 25),
+          radius: const Radius.circular(118),
+          largeArc: false,
+          clockwise: true,
+        )
+        ..arcToPoint(
+          const Offset(229, 77),
+          radius: const Radius.circular(118),
+          largeArc: false,
+          clockwise: true,
+        )
         ..close(),
-      fillLight: const Color(0xFFA4CE72),
-      fillDark: const Color(0xFFA4CE72),
-      fillStart: 0.52,
-      fillEnd: 0.72,
+      fillLight: const Color(0xFFA3D772),
+      fillDark: const Color(0xFFA3D772),
+      fillStart: 0.36,
+      fillEnd: 0.56,
       strokePath: Path()
-        ..moveTo(52, 32)
-        ..cubicTo(53.3333, 18.6667, 62, 14.6667, 78, 20)
-        ..cubicTo(75.3333, 30.6667, 66.6667, 34.6667, 52, 32),
-      strokeStart: 0.2,
-      strokeEnd: 0.42,
+        ..moveTo(229, 77)
+        ..arcToPoint(
+          const Offset(389, 25),
+          radius: const Radius.circular(118),
+          largeArc: false,
+          clockwise: true,
+        )
+        ..arcToPoint(
+          const Offset(229, 77),
+          radius: const Radius.circular(118),
+          largeArc: false,
+          clockwise: true,
+        )
+        ..close(),
+      strokeStart: 0.0,
+      strokeEnd: 0.32,
     ),
     LogoMotionShape(
-      id: 'inner',
+      id: 'body',
+      isBody: true,
       fillPath: Path()
-        ..moveTo(54, 37)
+        ..moveTo(350.043, 459.662)
         ..arcToPoint(
-          const Offset(54.1, 37),
-          radius: const Radius.circular(21),
+          const Offset(400.735, 409.847),
+          radius: const Radius.circular(195),
           largeArc: true,
+          clockwise: true,
+        )
+        ..arcToPoint(
+          const Offset(463, 449),
+          radius: const Radius.circular(157),
+          largeArc: false,
           clockwise: false,
         )
-        ..close(),
-      fillLight: const Color(0xFFFFD475),
-      fillDark: const Color(0xFFFFD475),
-      fillStart: 0.64,
+        ..cubicTo(467, 451, 467, 453, 463, 455)
+        ..arcToPoint(
+          const Offset(350.043, 459.662),
+          radius: const Radius.circular(130),
+          largeArc: false,
+          clockwise: true,
+        )
+        ..close()
+        ..moveTo(313.271, 401.213)
+        ..arcToPoint(
+          const Offset(355.195, 351.25),
+          radius: const Radius.circular(126),
+          largeArc: true,
+          clockwise: true,
+        )
+        ..arcToPoint(
+          const Offset(285, 335),
+          radius: const Radius.circular(118),
+          largeArc: false,
+          clockwise: false,
+        )
+        ..cubicTo(281.6667, 335.6667, 281.3333, 337.3333, 284, 340)
+        ..arcToPoint(
+          const Offset(313.271, 401.213),
+          radius: const Radius.circular(174),
+          largeArc: false,
+          clockwise: true,
+        )
+        ..close()
+        ..fillType = PathFillType.evenOdd,
+      fillLight: const Color(0xFFFFB044),
+      fillDark: const Color(0xFFFFB044),
+      fillStart: 0.56,
       fillEnd: 0.84,
       strokePath: Path()
-        ..moveTo(54, 37)
+        ..moveTo(350.043, 459.662)
         ..arcToPoint(
-          const Offset(54.1, 37),
-          radius: const Radius.circular(21),
+          const Offset(400.735, 409.847),
+          radius: const Radius.circular(195),
           largeArc: true,
+          clockwise: true,
+        )
+        ..arcToPoint(
+          const Offset(463, 449),
+          radius: const Radius.circular(157),
+          largeArc: false,
           clockwise: false,
         )
+        ..cubicTo(467, 451, 467, 453, 463, 455)
+        ..arcToPoint(
+          const Offset(350.043, 459.662),
+          radius: const Radius.circular(130),
+          largeArc: false,
+          clockwise: true,
+        )
         ..close(),
-      strokeStart: 0.3,
-      strokeEnd: 0.52,
+      strokeStart: 0.14,
+      strokeEnd: 0.62,
     ),
   ],
 );

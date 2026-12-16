@@ -37,6 +37,7 @@ Future<void> main(List<String> args) async {
 
   final spec =
       jsonDecode(File(_specPath).readAsStringSync()) as Map<String, dynamic>;
+  _resolveLogoSources(spec);
   final outputs = <String, String>{
     _dartOut: await _formatDart(_emitDart(spec)),
     ..._emitAndroid(spec),
@@ -77,7 +78,7 @@ class _Cmd {
 }
 
 final _token = RegExp(
-  r'[MmLlHhVvCcAaZz]|[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?',
+  r'[MmLlHhVvCcQqAaZz]|[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?',
 );
 
 List<_Cmd> _parsePath(String d) {
@@ -144,6 +145,21 @@ List<_Cmd> _parsePath(String d) {
         out.add(_Cmd('C', a));
         cx = a[4];
         cy = a[5];
+      case 'Q':
+        var qx = next(), qy = next(), x = next(), y = next();
+        if (rel) {
+          qx += cx;
+          qy += cy;
+          x += cx;
+          y += cy;
+        }
+        final c1x = cx + 2 / 3 * (qx - cx);
+        final c1y = cy + 2 / 3 * (qy - cy);
+        final c2x = x + 2 / 3 * (qx - x);
+        final c2y = y + 2 / 3 * (qy - y);
+        out.add(_Cmd('C', [c1x, c1y, c2x, c2y, x, y]));
+        cx = x;
+        cy = y;
       case 'A':
         final rx = next(), ry = next(), rot = next();
         final large = next(), sweep = next();
@@ -181,6 +197,122 @@ String _svgPath(String d) {
     b.write(c.args.map(_num).join(','));
   }
   return b.toString();
+}
+
+// ---------------------------------------------------------------- 品牌源图
+
+/// 用受 git 跟踪的品牌源图补齐每个 logo 的几何与配色。
+///
+/// logo_motion.json 只记录时间线、曲线、底色与源图路径；路径几何与填充色
+/// 直接读取 tool/brand 下的 SVG，避免在规格里重复手抄一份路径。
+void _resolveLogoSources(Map<String, dynamic> spec) {
+  final body = spec['body'] as Map<String, dynamic>;
+  final timing = spec['shapes'] as Map<String, dynamic>;
+  final logos = spec['logos'] as Map<String, dynamic>;
+  for (final entry in logos.entries) {
+    final logo = entry.value as Map<String, dynamic>;
+    final sources = logo['source'] as Map<String, dynamic>;
+    final light = _readSvgLogo(sources['light'] as String, timing);
+    final dark = _readSvgLogo(sources['dark'] as String, timing);
+    final shapes = <Map<String, dynamic>>[];
+    for (var i = 0; i < light.shapes.length; i++) {
+      final ls = light.shapes[i];
+      final ds = dark.shapes[i];
+      final shape = Map<String, dynamic>.from(ls)
+        ..['fill'] = {
+          'light': ls['fillColor'],
+          'dark': ds['fillColor'],
+        }
+        ..remove('fillColor');
+      shapes.add(shape);
+    }
+    logo['viewBox'] = light.viewBox;
+    logo['body'] = body;
+    logo['shapes'] = shapes;
+  }
+}
+
+class _SvgLogo {
+  _SvgLogo(this.viewBox, this.shapes);
+  final List<double> viewBox;
+  final List<Map<String, dynamic>> shapes;
+}
+
+_SvgLogo _readSvgLogo(String path, Map<String, dynamic> timing) {
+  final text = File(path).readAsStringSync();
+  final vbMatch = RegExp(r'viewBox="([^"]+)"').firstMatch(text);
+  if (vbMatch == null) throw FormatException('$path 缺少 viewBox');
+  final viewBox = vbMatch
+      .group(1)!
+      .trim()
+      .split(RegExp(r'[\s,]+'))
+      .map(double.parse)
+      .toList();
+  final tags = RegExp(r'<path\b[^>]*>')
+      .allMatches(text)
+      .map((m) => m.group(0)!)
+      .toList();
+  String? attr(String tag, String name) =>
+      RegExp('$name="([^"]*)"').firstMatch(tag)?.group(1);
+  final parsed = <Map<String, dynamic>>[];
+  for (final tag in tags) {
+    final d = attr(tag, 'd');
+    if (d == null || d.trim().isEmpty) continue;
+    parsed.add({
+      'd': d.trim(),
+      'fill': (attr(tag, 'fill') ?? '').toUpperCase(),
+      'evenOdd': (attr(tag, 'fill-rule') ?? '').toLowerCase() == 'evenodd',
+    });
+  }
+  if (parsed.length < 2) throw FormatException('$path 应包含叶片与果身两条路径');
+  final bodyRaw = parsed.firstWhere((p) => p['evenOdd'] == true);
+  final leafRaw = parsed.firstWhere((p) => !identical(p, bodyRaw));
+
+  Map<String, dynamic> shape(
+    String id,
+    Map<String, dynamic> raw, {
+    required bool isBody,
+  }) {
+    final span = timing[id] as Map<String, dynamic>;
+    final d = raw['d'] as String;
+    final contours = _splitSubpaths(d);
+    return {
+      'id': id,
+      if (isBody) 'body': true,
+      'fillColor': raw['fill'],
+      'fillPath': d,
+      if (raw['evenOdd'] == true) 'fillRule': 'evenOdd',
+      'strokePath': contours.first,
+      'stroke': span['stroke'],
+      'fillIn': span['fillIn'],
+    };
+  }
+
+  return _SvgLogo(viewBox, [
+    shape('leaf', leafRaw, isBody: false),
+    shape('body', bodyRaw, isBody: true),
+  ]);
+}
+
+/// 按绝对 M 命令拆分路径子轮廓，返回统一格式的路径字符串。
+List<String> _splitSubpaths(String d) {
+  final parts = <List<_Cmd>>[];
+  for (final c in _parsePath(d)) {
+    if (c.op == 'M') {
+      parts.add([c]);
+    } else if (parts.isNotEmpty) {
+      parts.last.add(c);
+    }
+  }
+  return parts.map((cmds) {
+    final b = StringBuffer();
+    for (final c in cmds) {
+      if (b.isNotEmpty) b.write(' ');
+      b.write(c.op);
+      b.write(c.args.map(_num).join(','));
+    }
+    return b.toString();
+  }).toList();
 }
 
 // ---------------------------------------------------------------- Android 输出
@@ -300,10 +432,14 @@ String _emitAvd(
   for (final s in shapes) {
     if (s['fillPath'] == null) continue;
     final fill = s['fill'] as Map<String, dynamic>;
+    final fillType = s['fillRule'] == 'evenOdd'
+        ? '                    android:fillType="evenOdd"\n'
+        : '';
     b.write(
       '                <path\n'
       '                    android:name="${s['id']}_fill"\n'
       '                    android:fillColor="${_hexUpper(fill[dark ? 'dark' : 'light'] as String)}"\n'
+      '$fillType'
       '                    android:fillAlpha="0"\n'
       '                    android:pathData="${_svgPath(s['fillPath'] as String)}" />\n',
     );
@@ -421,7 +557,7 @@ String _numDouble(double v) {
   return s.contains('.') ? s : '$s.0';
 }
 
-String _dartPath(String d) {
+String _dartPath(String d, {String? fillRule}) {
   final b = StringBuffer('Path()');
   for (final c in _parsePath(d)) {
     final a = c.args;
@@ -446,6 +582,7 @@ String _dartPath(String d) {
         b.write('..close()');
     }
   }
+  if (fillRule == 'evenOdd') b.write('..fillType = PathFillType.evenOdd');
   return b.toString();
 }
 
@@ -545,7 +682,9 @@ String _emitDart(Map<String, dynamic> spec) {
       if (s['body'] == true) b.writeln('      isBody: true,');
       if (s['fillPath'] != null) {
         b
-          ..writeln('      fillPath: ${_dartPath(s['fillPath'] as String)},')
+          ..writeln(
+            '      fillPath: ${_dartPath(s['fillPath'] as String, fillRule: s['fillRule'] as String?)},',
+          )
           ..writeln(
             '      fillLight: ${_constColor(fill!['light'] as String)},',
           )

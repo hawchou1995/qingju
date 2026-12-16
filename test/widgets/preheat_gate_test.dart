@@ -6,6 +6,7 @@ import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fluxdo/l10n/s.dart';
+import 'package:fluxdo/config/site_identity.dart';
 import 'package:fluxdo/providers/theme_provider.dart';
 import 'package:fluxdo/services/browser_trust_coordinator.dart';
 import 'package:fluxdo/services/cf_challenge_service.dart';
@@ -325,7 +326,7 @@ void main() {
       full.bottom,
       lessThan(tester.getTopLeft(find.text(gate.l10n.common_skip)).dy),
     );
-    expect(find.text('FluxDO'), findsOneWidget);
+    expect(find.text(SiteIdentity.name), findsOneWidget);
     expect(find.byType(CfVerificationDialog), findsNothing);
     expect(find.byType(AlertDialog), findsNothing);
     expect(tester.state(browser), same(original));
@@ -518,7 +519,7 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 1100));
     final l10n = tester.element(find.byType(PreheatGate)).l10n;
-    expect(find.text('FluxDO'), findsOneWidget);
+    expect(find.text(SiteIdentity.name), findsOneWidget);
     expect(find.text(l10n.cf_verifyOpeningTitle), findsOneWidget);
 
     pageState.value = pageState.value!.withStage(CfVerificationStage.checking);

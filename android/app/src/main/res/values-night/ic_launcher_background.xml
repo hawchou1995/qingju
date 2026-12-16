@@ -1,4 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- 由 tool/generate_qingju_icons.py 生成的图标底色，勿手改。 -->
 <resources>
-    <color name="ic_launcher_background">#1C1C1E</color>
+    <color name="ic_launcher_background">#111418</color>
+    <color name="ic_launcher_dark_background">#111418</color>
+    <color name="ic_launcher_modern_background">#152A22</color>
 </resources>
