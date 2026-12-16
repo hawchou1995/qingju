@@ -296,7 +296,7 @@ class SystemSecretStore implements SecretStore {
           'deletedAliases': summary['deletedAliases'],
           'keystoreErrors': summary['keystoreErrors'],
         },
-      });
+      }, inheritPluginContext: false);
       return true;
     } on MissingPluginException {
       return false;
@@ -418,7 +418,7 @@ class SystemSecretStore implements SecretStore {
     if (error is PlatformException) {
       fields['causeCode'] = error.code;
     }
-    LogWriter.instance.write(fields);
+    LogWriter.instance.write(fields, inheritPluginContext: false);
   }
 
   static String _summarizeError(Object error) {

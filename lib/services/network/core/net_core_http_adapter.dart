@@ -5,6 +5,7 @@ import 'dart:ffi';
 import 'package:dio/dio.dart';
 import 'package:ffi/ffi.dart';
 import 'package:flutter/foundation.dart';
+import 'package:fluxdo_plugin_runtime/fluxdo_plugin_runtime.dart';
 
 import '../../network_logger.dart';
 import '../../log/log_policy.dart';
@@ -28,12 +29,15 @@ class NetCoreHttpAdapter implements HttpClientAdapter {
     NetCoreBindings? bindings,
     @visibleForTesting NetworkHealthMonitor? healthMonitor,
     this.pinnedOnly = false,
-  }) : _bindings = bindings ?? NetCoreBindings.instance,
+    this.pluginRequests = false,
+  }) : assert(!pinnedOnly || !pluginRequests),
+       _bindings = bindings ?? NetCoreBindings.instance,
        _healthMonitor = healthMonitor ?? NetworkHealthMonitor.instance;
 
   final NetCoreBindings _bindings;
   final NetworkHealthMonitor _healthMonitor;
   final bool pinnedOnly;
+  final bool pluginRequests;
 
   /// 在途请求：核心的事件按 id 投递到这里。
   static final Map<int, _PendingRequest> _pending = {};
@@ -172,7 +176,7 @@ class NetCoreHttpAdapter implements HttpClientAdapter {
 
     options.extra.putIfAbsent('traceId', LogPolicy.newTraceId);
     options.extra.putIfAbsent('attemptId', LogPolicy.newTraceId);
-    final trace = pinnedOnly
+    final trace = pinnedOnly || pluginRequests
         ? null
         : CsrfSessionTrace.captureDispatch(options);
     if (trace != null) {
@@ -184,7 +188,7 @@ class NetCoreHttpAdapter implements HttpClientAdapter {
     final meta = jsonEncode({
       if (hostId != 0) 'host_id': hostId,
       'method': options.method.toUpperCase(),
-      if (pinnedOnly)
+      if (pinnedOnly || pluginRequests)
         'pinned_addresses': options.extra['pinnedAddresses'],
       'url': options.uri.toString(),
       'headers': _headerPairs(options.headers),
@@ -198,7 +202,9 @@ class NetCoreHttpAdapter implements HttpClientAdapter {
       if (options.spec.avoidConnectionId != null)
         'avoid_connection_id': options.spec.avoidConnectionId,
     });
-    final id = pinnedOnly
+    final id = pluginRequests
+        ? _bindings.pluginRequestStart(meta)
+        : pinnedOnly
         ? _bindings.pinnedRequestStart(meta)
         : _bindings.requestStart(meta);
     options.extra['coreRequestId'] = id;
@@ -210,6 +216,7 @@ class NetCoreHttpAdapter implements HttpClientAdapter {
     }
 
     CoreRequestLogContext.instance.register(id, {
+      ...?PluginExecutionContext.current?.fields,
       'traceId': options.extra['traceId'].toString(),
       'attemptId': options.extra['attemptId'].toString(),
     });

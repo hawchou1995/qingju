@@ -76,8 +76,6 @@ class _ProfilePageState extends ConsumerState<ProfilePage> {
   late ScrollController _rightScrollController;
   bool _showTitle = false;
   bool _isRefreshing = false;
-  // 是否已首次成为活跃 tab；未激活时不触发依赖活跃态的子域请求。
-  bool _everActive = false;
 
   // 统计卡片引导
   static const String _guideKey = 'profile_stats_card_guide_shown';
@@ -90,8 +88,6 @@ class _ProfilePageState extends ConsumerState<ProfilePage> {
     _scrollController = ScrollController();
     _scrollController.addListener(_onScroll);
     _rightScrollController = ScrollController();
-    // 启动即为活跃 tab(如默认进入本页)时允许立即请求;否则等首次切入。
-    _everActive = widget.isActive;
   }
 
   @override
@@ -99,9 +95,6 @@ class _ProfilePageState extends ConsumerState<ProfilePage> {
     super.didUpdateWidget(oldWidget);
     // tab 切换时 isActive 变化
     if (widget.isActive && !oldWidget.isActive) {
-      // 首次切入本页才触发请求,避免冷启动预构建即请求。
-      // didUpdateWidget 后 framework 会自动 rebuild,无需 setState。
-      _everActive = true;
       if (!_guideShown) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (mounted) _tryShowStatsGuide();
@@ -620,7 +613,6 @@ class _ProfilePageState extends ConsumerState<ProfilePage> {
       children: [
         ProfileStatsCard(
           statsCardKey: _statsCardKey,
-          enableConnectFetch: _everActive,
           onEdit: () => Navigator.push(
             context,
             InteractionPageRoute(builder: (_) => const ProfileStatsEditPage()),

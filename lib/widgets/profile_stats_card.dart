@@ -17,18 +17,14 @@ import 'package:m3e_ui/m3e_ui.dart';
 /// 统计卡片渲染组件（个人页使用）
 ///
 /// [statsCardKey] 可选，外部传入 GlobalKey 用于引导高亮定位。
-/// [enableConnectFetch] 为 false 时跳过 `connectStatsProvider` 订阅，
-/// 避免冷启动预构建个人页时在后台拉取 connect.linux.do。
 class ProfileStatsCard extends ConsumerWidget {
   final VoidCallback? onEdit;
   final GlobalKey? statsCardKey;
-  final bool enableConnectFetch;
 
   const ProfileStatsCard({
     super.key,
     this.onEdit,
     this.statsCardKey,
-    this.enableConnectFetch = true,
   });
 
   @override
@@ -77,7 +73,6 @@ class ProfileStatsCard extends ConsumerWidget {
       child: _StatsCardContent(
         config: config,
         onEdit: onEdit,
-        enableConnectFetch: enableConnectFetch,
       ),
     );
   }
@@ -286,12 +281,10 @@ class ProfileStatsCardPreview extends StatelessWidget {
 class _StatsCardContent extends ConsumerWidget {
   final ProfileStatsConfig config;
   final VoidCallback? onEdit;
-  final bool enableConnectFetch;
 
   const _StatsCardContent({
     required this.config,
     this.onEdit,
-    this.enableConnectFetch = true,
   });
 
   @override

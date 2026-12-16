@@ -5,7 +5,7 @@ import 'package:fluxdo/services/network/adapters/webview_http_adapter.dart';
 import 'package:fluxdo/services/network/flux_request_spec.dart';
 
 void main() {
-  group('requestAllowsRhttpAdapter', () {
+  group('requestCanUseWebViewAdapter 传输筛选', () {
     RequestOptions buildOptions({
       ResponseType? responseType,
       Map<String, dynamic>? extra,
@@ -18,32 +18,32 @@ void main() {
       );
     }
 
-    test('普通 API 请求允许走 rhttp', () {
-      expect(requestAllowsRhttpAdapter(buildOptions()), isTrue);
+    test('普通 API 请求允许由 WebView 适配器接管', () {
+      expect(requestCanUseWebViewAdapter(buildOptions()), isTrue);
     });
 
-    test('stream 响应默认允许走 rhttp', () {
+    test('stream 响应不由 WebView 适配器接管', () {
       expect(
-        requestAllowsRhttpAdapter(
+        requestCanUseWebViewAdapter(
           buildOptions(responseType: ResponseType.stream),
         ),
-        isTrue,
+        isFalse,
       );
     });
 
-    test('bytes 响应默认允许走 rhttp', () {
+    test('bytes 响应不由 WebView 适配器接管', () {
       expect(
-        requestAllowsRhttpAdapter(
+        requestCanUseWebViewAdapter(
           buildOptions(responseType: ResponseType.bytes),
         ),
-        isTrue,
+        isFalse,
       );
     });
 
-    test('显式 skipRhttpAdapter 时旁路 rhttp', () {
+    test('显式 skipWebViewAdapter 时旁路 WebView 适配器', () {
       expect(
-        requestAllowsRhttpAdapter(
-          buildOptions(extra: {'skipRhttpAdapter': true}),
+        requestCanUseWebViewAdapter(
+          buildOptions(extra: {FluxRequestKeys.skipWebViewAdapter: true}),
         ),
         isFalse,
       );

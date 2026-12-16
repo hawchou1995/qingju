@@ -51,7 +51,7 @@ class NetworkLogger {
       'tag': 'core',
       'module': module,
       'message': '[Core/$module] $message',
-    });
+    }, inheritPluginContext: false);
   }
 
   /// 记录 DOH 解析：成功为 debug 级（高频，仅开发者模式落盘），失败为 warning

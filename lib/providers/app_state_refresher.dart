@@ -62,7 +62,6 @@ class AppStateRefresher {
   static Future<void> resetForLogout(ProviderContainer container) async {
     container.read(currentUserProvider.notifier).clearCache();
     container.read(userSummaryProvider.notifier).clearCache();
-    container.read(connectStatsProvider.notifier).clearCache();
     container.read(bookmarkNameSuggestionsProvider.notifier).clearCache();
     container.read(recentSearchesProvider.notifier).clearCache();
     container.read(bookmarkSyncControllerProvider.notifier).reset();
