@@ -8,7 +8,7 @@
 
 ## 可复现构建
 
-Flutter 固定 3.44.8（`.fvmrc`），不整体升级无关依赖。先执行 `git submodule update --init --recursive`，安装 Rust，运行 `dart tool/project_prep.dart app`。该步骤必须生成本地化与代理证书资源，生成的私钥不能提交仓库。
+项目通过根目录 `mise.toml` 固定 Flutter 3.50.2、Rust 1.96.0 与 JDK 21，不整体升级无关依赖。先执行 `mise install`，再执行 `mise init` 初始化工作区（拉取 `fluxdo_render` 子模块、同步 SDK 链接、`melos bootstrap`、生成本地化与代理证书资源）；生成的私钥不能提交仓库。
 
 | 平台 | 构建入口 | 交付文件 | 约束 |
 |---|---|---|---|
@@ -16,23 +16,23 @@ Flutter 固定 3.44.8（`.fvmrc`），不整体升级无关依赖。先执行 `g
 | iOS ARM64 | `dart tool/flutterw.dart build ios --release --no-codesign` | `qingju-ios-arm64-unsigned.ipa` | 将 Runner.app 放入 Payload 压缩；须另行签名才能安装 |
 | macOS ARM64 | `FLUXDO_MACOS_ARCH=arm64 dart tool/flutterw.dart build macos --release` | `qingju-macos-arm64-adhoc.zip` | adhoc 签名，未公证 |
 | Windows x64 | `dart tool/flutterw.dart build windows --release` | `qingju-windows-x64.zip` | 解压完整目录运行 qingju.exe；保留 native/ 与 data/ |
-| Linux x64 | `FLUTTER_VERSION=3.44.8 bash scripts/ci/linux/build_bundle.sh`（Arch） | `qingju-linux-x64.tar.gz` | 需要与构建环境兼容的图形、glibc、GTK 与系统密钥环 |
+| Linux x64 | `FLUTTER_VERSION=3.50.2 bash scripts/ci/linux/build_bundle.sh`（Arch） | `qingju-linux-x64.tar.gz` | 需要与构建环境兼容的图形、glibc、GTK 与系统密钥环 |
 
-工作流 `.github/workflows/qingju-build.yml` 在青橘分支执行，只上传 artifacts，不创建标签、Release 或发布通知。每份 artifact 内有 `BUILD.txt`（源码提交号）和 `SHA256SUMS.txt`。本地下载目录为被 Git 忽略的 `deliverables/`；最终校验清单以其中实际生成的文件为准，不把“预期文件名”当作已经生成。
+工作流 `.github/workflows/qingju-build.yml` 在青橘分支执行，只上传 artifacts，不创建标签、Release 或发布通知。每份 artifact 内有 `BUILD-<platform>.txt`（源码提交号）和 `SHA256SUMS-<platform>.txt`（SHA-256 校验清单）。本地下载目录为被 Git 忽略的 `deliverables/`；最终校验清单以其中实际生成的文件为准，不把“预期文件名”当作已经生成。
 
 ## Release 发布
 
-`.github/workflows/qingju-release.yml` 使用 `qingju-v*` 标签（或手动 dispatch）构建五平台并发布 GitHub Release（默认正式版，可用 `prerelease=true` 发预发布）；上游 `build.yaml` 只监听 `v*`，两者互不触发。
+`.github/workflows/qingju-release.yml` 使用 `qingju-v<版本>` 标签（或手动 dispatch）构建五平台并发布 GitHub Release（默认正式版，可用 `prerelease=true` 发预发布）；上游 `build.yaml` 只监听 `v*`，两者互不触发。
 
-当前发布：<https://github.com/hawchou1995/qingju/releases/tag/qingju-v0.2.28.2>（提交 `d6090b8e`，正式版；`qingju-v0.2.28.1` 为历史预发布）。资产与校验见 [青橘五平台构建产物](qingju-artifacts.md)。
+发布记录、历史版本与安装包以 Releases 页为准：<https://github.com/hawchou1995/qingju/releases>。本仓库对应版本为 `0.2.36`；发布完成前不在此处预填标签或运行结果。资产与校验见 [青橘五平台构建产物](qingju-artifacts.md)。
 
-发布页的 `SHA256SUMS.txt` 是对发布资产重新计算后的全量清单；流水线自 0.2.28.2 起改为每平台输出 `SHA256SUMS-<platform>.txt` / `BUILD-<platform>.txt`，避免合并 artifact 时互相覆盖。
+流水线按平台输出 `SHA256SUMS-<platform>.txt` / `BUILD-<platform>.txt`，避免合并 artifact 时互相覆盖；早期版本发布页的 `SHA256SUMS.txt` 为对发布资产重新计算后的全量清单。
 
 ## 测试口径
 
-基线为上游提交 `e1bd839e`，与青橘版使用相同 Flutter 版本。静态分析使用 `flutter analyze --no-pub`；根测试使用 `flutter test --no-pub --reporter json`。本机未开放 Windows 符号链接，依赖解析后可直接生成 l10n 并运行无 pub 检查；不修改全局系统策略。中文路径下分析服务出现 LSP 初始化 JSON 截断时，在英文临时工作树复测。
+基线为上游提交 `a8bfb85d`（v0.2.33），与青橘版使用相同 Flutter 版本。静态分析使用 `flutter analyze --no-pub`；根测试使用 `flutter test --no-pub --reporter json`。本机未开放 Windows 符号链接，依赖解析后可直接生成 l10n 并运行无 pub 检查；不修改全局系统策略。中文路径下分析服务出现 LSP 初始化 JSON 截断时，在英文临时工作树复测。
 
-已观察的初始基线：91 条静态诊断；根测试 1,129 项成功，15 项失败或错误。既有失败主要涉及书签界面、语音调试、鼠标中键与 Hero 源码覆盖测试。最终报告须列出基线差异，不移除失败测试，不放宽检查规则。
+合并后的静态诊断数与测试结果以实际运行记录为准，本文件不预填数字。最终报告须列出基线差异，不移除失败测试，不放宽检查规则。
 
 边界测试：`flutter test --no-pub test/services/qingju_site_boundary_test.dart`。主站固定地址夹具已经迁移到青橘；旧站拒绝、子域拒绝和跨域剥离凭据都有独立断言。
 
@@ -49,7 +49,9 @@ Flutter 固定 3.44.8（`.fvmrc`），不整体升级无关依赖。先执行 `g
 
 此表定义判据，不代表已全部通过。实际完成情况见最终交付回执。未取得本人登录和测试区域时，登录与写操作保持“未验收/阻塞”；其他平台没有实机则只报告构建结果。
 
-## 验收记录（本机 Windows）
+## 验收记录（本机 Windows，0.2.28 阶段）
+
+以下为 0.2.28 阶段在本机 Windows 的验收记录，不代表 0.2.36 的实测结果。
 
 已实测：
 
@@ -77,4 +79,4 @@ Flutter 固定 3.44.8（`.fvmrc`），不整体升级无关依赖。先执行 `g
 
 ## 许可证
 
-保留上游 Git 历史与 `LICENSE`（GPL-3.0）。青橘是第三方客户端，不代表论坛官方；修改源码及构建说明随本仓库公开，私密验收截图、账号与 Cookie 不上传。
+保留上游 Git 历史与 `LICENSE`（GPL-3.0）。青橘是青橘社区官方客户端，基于 FluxDO 独立开发，不是 FluxDO 官方产品；修改源码及构建说明随本仓库公开，私密验收截图、账号与 Cookie 不上传。

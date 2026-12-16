@@ -373,7 +373,7 @@ class _AboutPageState extends State<AboutPage> {
                   icon: Symbols.bug_report_rounded,
                   title: context.l10n.about_feedback,
                   onTap: () => launchUrl(
-                    Uri.parse('https://github.com/hawchou1995/qingju/issues'),
+                    Uri.parse('https://qingju.me/t/topic/6945'),
                     mode: LaunchMode.externalApplication,
                   ),
                 ),

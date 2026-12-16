@@ -1,6 +1,6 @@
 [Desktop Entry]
 Name=青橘
-Comment=青橘社区第三方客户端
+Comment=青橘社区官方客户端
 Exec=qingju %u
 Icon=qingju
 Terminal=false

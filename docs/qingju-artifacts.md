@@ -1,3 +1,5 @@
+> 本页按时间倒序记录已核对的发布资产；0.2.33 之后的版本以 GitHub Releases 页面与随包 `SHA256SUMS-<platform>.txt` 为准，未核对的数据不预填。
+
 ## GitHub Release：qingju-v0.2.33（正式版）
 
 标签 `qingju-v0.2.33`，提交 `1ab8789c89a95f05158d802b87d475f5317b01b9`，GitHub Actions run `39546252766`（Android、iOS、macOS、Windows、Linux 与 publish 全部 success）。

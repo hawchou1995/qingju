@@ -1,5 +1,5 @@
 name: fluxdo
-description: "青橘社区（qingju.me）官方客户端，基于 FluxDO 二次开发"
+description: "青橘社区官方客户端，基于 FluxDO 独立开发"
 publish_to: 'none'
 version: 0.2.36+2026121601
 

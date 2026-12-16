@@ -1,6 +1,6 @@
 # 青橘
 
-青橘社区（qingju.me）**官方客户端**，基于 [FluxDO](https://github.com/Lingyan000/fluxdo) 二次开发，使用 Flutter，沿用 Material 3 布局与原有论坛交互。
+基于 [FluxDO](https://github.com/Lingyan000/fluxdo) 二次开发的 **青橘社区官方客户端**，使用 Flutter，沿用 Material 3 布局与原有论坛交互。青橘不是 FluxDO 官方产品；保留 FluxDO 原作者署名、Git 历史与 GPL-3.0 许可证。
 
 ## 适配范围
 
@@ -11,21 +11,24 @@
 - 隐藏原站 LDC/CDK、Connect 等级及打赏入口，不加载原站专属插件。
 - HTTPS 主站以外的请求不携带青橘会话与 CSRF；旧站专属请求由网络边界拒绝。
 
-## 构建与验收
+## 版本与发布
 
-当前为开发验收构建，同时提供 GitHub 预发布（Prerelease）下载：
+本仓库当前版本为 `0.2.36`。正式发布、历史版本与安装包以下载页为准：
 
-- 最新预发布：<https://github.com/hawchou1995/qingju/releases>
-- 标签格式 `qingju-v*`（例如 `qingju-v0.2.28.1`），与上游 `v*` 发版流水线互不触发。
-- 各平台包内附 `BUILD.txt` / `SHA256SUMS.txt`；iOS 为无签名 IPA，需自行重签。
+- Releases：<https://github.com/hawchou1995/qingju/releases>
+- 标签格式 `qingju-v<版本>`（例如 `qingju-v0.2.36`），与上游 `v*` 发版流水线互不触发。
+- 每个平台资产附 `BUILD-<platform>.txt`（源码提交）与 `SHA256SUMS-<platform>.txt`（SHA-256 校验清单）。Android 为固定测试证书签名的 debug 包，iOS 为无签名 IPA，macOS 为 adhoc 临时签名。
+- 反馈与讨论：<https://qingju.me/t/topic/6945>
 
-- [青橘适配、构建与验收说明](docs/qingju.md)
+- [青橘适配、构建与发布说明](docs/qingju.md)
 - [领域术语](CONTEXT.md)
 - [原有开发工具说明](docs/development.md)
-- 工作流：`.github/workflows/qingju-build.yml`
+- 工作流：`.github/workflows/qingju-build.yml`、`.github/workflows/qingju-release.yml`
 - 分支：`qingju`；上游远端：`upstream`。
 
-项目工具链由 `mise.toml` 统一管理（Flutter 3.50.2、Rust 1.96.0、JDK 21）。推荐使用 mise：
+## 构建
+
+项目通过根目录 `mise.toml` 固定 Flutter 3.50.2、Rust 1.96.0 与 JDK 21。安装工具链并初始化工作区：
 
 ```sh
 mise install
@@ -33,19 +36,12 @@ mise init
 mise dev windows
 ```
 
-不安装 mise 时，可直接用 Dart 入口完成初始化（含子模块、依赖、l10n 与代理证书）并运行：
-
-```sh
-dart tool/init_workspace.dart
-dart tool/cli.dart dev windows
-```
-
-Android 需要 Android SDK/JDK 21，原生核心需要 Rust、CMake（Windows 还需 NASM）。Apple 构建在 macOS 上进行；Linux CI 使用 Arch/WPE 依赖链。不要跳过项目预处理，它负责本地化代码与证书资源。
+新克隆或新 worktree 必须执行 `mise init`（拉取 `fluxdo_render` 子模块、同步 SDK 链接、`melos bootstrap`、生成本地化与证书资源），详见 [docs/development.md](docs/development.md)。Android 需要 Android SDK，原生核心需要 Rust 与 CMake（Windows 还需 NASM）。Apple 构建在 macOS 上进行；Linux CI 使用 Arch/WPE 依赖链。
 
 针对性测试：
 
 ```sh
-dart tool/cli.dart test test/services/qingju_site_boundary_test.dart
+mise test test/services/qingju_site_boundary_test.dart
 ```
 
 ## 许可证与上游归属
