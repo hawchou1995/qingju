@@ -115,7 +115,17 @@ void main() {
       isA<LoginPage>(),
     );
 
-    await tester.pumpAndSettle();
+    // 登录页加载期间的进度指示器（`M3eLinearProgress` 波形与
+    // `CircularProgressIndicator`）持续动画，不能等所有动画停止；这里只推进
+    // 路由转场，等真实页面状态（WebView 已创建、凭证回调已接线）。
+    await tester.pump();
+    for (var i = 0;
+        i < 60 &&
+            !(platform.created &&
+                platform.controller.handlers.containsKey('onLoginCredentials'));
+        i++) {
+      await tester.pump(const Duration(milliseconds: 50));
+    }
 
     // 生产登录页在 `onWebViewCreated` 里先注册回调，再等待一次初始 Cookie 回放
     // （上限 2s，见 `webview_login_page.dart` 的 `_awaitInitialCookieFlush`）
@@ -128,7 +138,11 @@ void main() {
       reason: '登录页必须先接上站点登录表单的凭证回调',
     );
     await tester.pump(const Duration(seconds: 3));
-    await tester.pumpAndSettle();
+    for (var i = 0;
+        i < 20 && platform.controller.loadRequests.isEmpty;
+        i++) {
+      await tester.pump(const Duration(milliseconds: 50));
+    }
 
     // 登录页在 WebView 里实际发出的请求。
     expect(platform.controller.loadRequests, ['https://qingju.me/login']);

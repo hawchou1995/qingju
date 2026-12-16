@@ -74,18 +74,18 @@ void main() {
 
   test('确认值与在位值相同时也移除其他分区副本', () async {
     final enhanced = jar.cookieJar as EnhancedPersistCookieJar;
-    await enhanced.saveCanonicalCookies(Uri.parse('https://linux.do'), [
+    await enhanced.saveCanonicalCookies(Uri.parse('https://qingju.me'), [
       CanonicalCookie(
         name: 'cf_clearance',
         value: 'fresh',
-        domain: '.linux.do',
+        domain: '.qingju.me',
         hostOnly: false,
         expiresAt: DateTime.now().add(const Duration(days: 30)),
       ),
       CanonicalCookie(
         name: 'cf_clearance',
         value: 'residue',
-        domain: '.linux.do',
+        domain: '.qingju.me',
         hostOnly: false,
         expiresAt: DateTime.now().add(const Duration(days: 7)),
         partitionKey: 'old-partition',
@@ -267,7 +267,7 @@ void main() {
   });
 
   test('旧 Android 低置信度快照在 trustAuthCookies 下接受轮换值并保留持久化有效期与属性，非信任路径仍跳过', () async {
-    final uri = Uri.parse('https://linux.do');
+    final uri = Uri.parse('https://qingju.me');
     final enhanced = jar.cookieJar as EnhancedPersistCookieJar;
     final originalExpiry = DateTime.now().add(const Duration(days: 30));
     await enhanced.saveFromResponseTrusted(uri, [
@@ -333,7 +333,7 @@ void main() {
   });
 
   test('请求超时取消后，平台回调迟到返回的旧快照不会覆盖已更新的 jar', () async {
-    final uri = Uri.parse('https://linux.do');
+    final uri = Uri.parse('https://qingju.me');
     final enhanced = jar.cookieJar as EnhancedPersistCookieJar;
     await enhanced.saveFromResponseTrusted(uri, [
       io.Cookie('_t', 'token_A')
@@ -645,7 +645,7 @@ void main() {
       Cookie(
         name: 'cf_clearance',
         value: 'cf_only_val',
-        domain: '.linux.do',
+        domain: '.qingju.me',
         path: '/',
         isSecure: true,
         isHttpOnly: true,

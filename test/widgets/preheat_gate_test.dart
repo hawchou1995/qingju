@@ -303,7 +303,7 @@ void main() {
     final original = tester.state(browser);
     final controller = platform.controller;
     final page = platform.webView!.params;
-    final url = WebUri('https://linux.do/challenge');
+    final url = WebUri('${SiteIdentity.baseUrl}/challenge');
     page.onWebViewCreated!(controller.wrapped);
     controller.documentHtml = '<html><body id="challenge-stage"></body></html>';
     page.onPageCommitVisible!(controller.wrapped, url);

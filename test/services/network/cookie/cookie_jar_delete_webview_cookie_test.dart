@@ -77,9 +77,9 @@ void main() {
 
     expect(writer.calls, hasLength(1));
     final call = writer.calls.single;
-    expect(call.url, 'https://linux.do');
+    expect(call.url, 'https://qingju.me');
     expect(call.name, 'cf_clearance');
-    expect(call.domainCandidates, containsAll([null, 'linux.do', '.linux.do']));
+    expect(call.domainCandidates, containsAll([null, 'qingju.me', '.qingju.me']));
     expect(call.pathCandidates, ['/']);
     // 走了原生 nukeAllVariants 后不应再额外调用插件 deleteCookie
     expect(platform.cookies.values, hasLength(1));

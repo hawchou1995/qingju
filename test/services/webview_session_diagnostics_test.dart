@@ -26,37 +26,30 @@ void main() {
     await directory.delete(recursive: true);
   });
 
-  for (final controllerError in [false, true]) {
-    test('普通日志导出保留 ${controllerError ? '控制器错误' : '超时'} 阶段', () async {
-      if (controllerError) {
-        platform.controller.evaluate = (_) =>
-            throw StateError('private-page-content');
-      }
-      final result = await WebViewSessionCookieRefreshService.instance
-          .runOnController(
-            platform.controller.wrapped,
-            reason: 'diagnostics_test',
-            timeout: const Duration(milliseconds: 10),
-          );
-      final phase = controllerError ? 'controller_error' : 'timeout';
-      expect(result.ok, isFalse);
-      expect(result.phase, phase);
-      final exported = LogPolicy.export(await LogWriter.readAllContent());
-      expect(exported, isNot(contains('private-page-content')));
-      final events = const LineSplitter()
-          .convert(exported)
-          .map((line) => jsonDecode(line) as Map<String, dynamic>)
-          .where((row) => row['event'] == 'webview_session_bootstrap_result');
-      final event = events.single;
-      expect(event['phase'], phase);
-      expect(event['level'], 'warning');
-      expect(event['elapsedMs'], isNonNegative);
-      if (!controllerError) expect(event['timeoutMs'], 10);
-      if (controllerError) expect(event['errorType'], 'StateError');
-    });
-  }
+  test('青橘站点在 runOnController 入口被站点门禁拦截：不注入脚本、不记录 bootstrap 结果', () async {
+    platform.controller.evaluate = (_) =>
+        throw StateError('private-page-content');
+    final result = await WebViewSessionCookieRefreshService.instance
+        .runOnController(
+          platform.controller.wrapped,
+          reason: 'diagnostics_test',
+          timeout: const Duration(milliseconds: 10),
+        );
+    expect(result.ok, isFalse);
+    expect(result.isUnsupportedSite, isTrue);
+    expect(result.phase, 'unsupported_site');
+    expect(platform.controller.evaluated, isEmpty);
+    expect(platform.controller.handlers, isEmpty);
+    final exported = LogPolicy.export(await LogWriter.readAllContent());
+    expect(exported, isNot(contains('private-page-content')));
+    final events = const LineSplitter()
+        .convert(exported)
+        .map((line) => jsonDecode(line) as Map<String, dynamic>)
+        .where((row) => row['event'] == 'webview_session_bootstrap_result');
+    expect(events, isEmpty);
+  });
 
-  test('脚本返回 not_logged_in 403 且 cfBlocked=false 时不误判为 CF 拦截', () async {
+  test('站点门禁下不执行脚本、不进入 403 not_logged_in 分支且不误判为 CF 拦截', () async {
     platform.controller.evaluate = (source) async {
       final match = RegExp(
         r'const handlerName = "([^"]+)";',
@@ -85,16 +78,19 @@ void main() {
         );
     expect(result.ok, isFalse);
     expect(result.cfBlocked, isFalse);
-    expect(result.status, 403);
+    expect(result.isUnsupportedSite, isTrue);
+    expect(result.phase, 'unsupported_site');
+    expect(result.status, isNull);
+    expect(platform.controller.evaluated, isEmpty);
+    expect(platform.controller.handlers, isEmpty);
 
     final exported = LogPolicy.export(await LogWriter.readAllContent());
-    final event = const LineSplitter()
+    expect(exported, isNot(contains('您需要登录才能执行此操作')));
+    final events = const LineSplitter()
         .convert(exported)
         .map((line) => jsonDecode(line) as Map<String, dynamic>)
-        .singleWhere((row) => row['event'] == 'webview_session_bootstrap_result');
-    expect(event['cfBlocked'], isNull);
-    expect(event['status'], 403);
-    expect(event['contentType'], 'application/json; charset=utf-8');
+        .where((row) => row['event'] == 'webview_session_bootstrap_result');
+    expect(events, isEmpty);
   });
 
   test('插件候选提取优先 data-official=false 非 chunk 主包，再兜底官方与分包', () {
@@ -117,11 +113,9 @@ void main() {
     ]);
   });
 
-  test('bootstrap 记住上次命中插件 URL、记录分阶段耗时，并在 404 时失效缓存', () async {
+  test('站点门禁下不注入插件候选或上次命中缓存，也不发起 bootstrap', () async {
     const pluginUrl =
         'https://cdn3.ldstatic.com/assets/br/plugins/discourse-qdiyowzg_main.ccc.digested.js';
-    var nextStatus = 200;
-    var nextOk = true;
     platform.controller.evaluate = (source) async {
       final match = RegExp(
         r'const handlerName = "([^"]+)";',
@@ -130,11 +124,11 @@ void main() {
         final name = match.group(1)!;
         platform.controller.handlers[name]?.call([
           jsonEncode({
-            'ok': nextOk,
+            'ok': true,
             'phase': 'post',
             'plugin': pluginUrl,
             'endpoint': '/rky1u/x6efzro/z22z0kmrovas',
-            'status': nextStatus,
+            'status': 200,
             'scannedCount': 1,
             'discoverMs': 12,
             'collectMs': 85,
@@ -151,26 +145,15 @@ void main() {
           reason: 'cache_hit_first',
           pluginCandidates: const [pluginUrl],
         );
-    expect(first.ok, isTrue);
+    expect(first.ok, isFalse);
+    expect(first.isUnsupportedSite, isTrue);
     expect(
       WebViewSessionCookieRefreshService.instance.lastMatchedPluginUrlForTest,
-      pluginUrl,
+      isNull,
     );
+    expect(platform.controller.evaluated, isEmpty);
+    expect(platform.controller.handlers, isEmpty);
 
-    final exported = LogPolicy.export(await LogWriter.readAllContent());
-    final firstEvent = const LineSplitter()
-        .convert(exported)
-        .map((line) => jsonDecode(line) as Map<String, dynamic>)
-        .singleWhere((row) => row['event'] == 'webview_session_bootstrap_result');
-    expect(firstEvent['scannedCount'], 1);
-    expect(firstEvent['discoverMs'], 12);
-    expect(firstEvent['collectMs'], 85);
-    expect(firstEvent['postMs'], 44);
-
-    // 第二次调用应把上次命中的 URL 注入脚本；若本次 404，应清掉缓存。
-    platform.controller.evaluated.clear();
-    nextOk = false;
-    nextStatus = 404;
     final second = await WebViewSessionCookieRefreshService.instance
         .runOnController(
           platform.controller.wrapped,
@@ -178,11 +161,12 @@ void main() {
           pluginCandidates: const [pluginUrl],
         );
     expect(second.ok, isFalse);
+    expect(second.isUnsupportedSite, isTrue);
     expect(
       platform.controller.evaluated.any(
-        (s) => s.contains('window.__fluxdoLastPluginUrl = "$pluginUrl";'),
+        (s) => s.contains('window.__fluxdoLastPluginUrl'),
       ),
-      isTrue,
+      isFalse,
     );
     expect(
       WebViewSessionCookieRefreshService.instance.lastMatchedPluginUrlForTest,
