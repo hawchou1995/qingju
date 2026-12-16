@@ -1,4 +1,5 @@
 import 'dart:typed_data';
+import 'dart:io';
 
 import 'package:cookie_jar/cookie_jar.dart';
 import 'package:dio/dio.dart';
@@ -120,5 +121,16 @@ void main() {
     expect(QrLoginService.scheme, 'qingju');
     expect(QrLoginService.instance.parsePayload(
         'fluxdo://qr-login?v=2&k=x&o=y&u=z&exp=0'), isNull);
+  });
+
+  test('登出刷新不依赖旧站 Connect 统计，仍清理青橘账号状态', () {
+    final source =
+        File('lib/providers/app_state_refresher.dart').readAsStringSync();
+    expect(source, isNot(contains('connectStatsProvider')));
+    expect(source, isNot(contains('ConnectStats')));
+    expect(source, isNot(contains('connect.linux.do')));
+    expect(source, contains('currentUserProvider.notifier).clearCache()'));
+    expect(source, contains('userSummaryProvider.notifier).clearCache()'));
+    expect(source, contains('AppDatabase.closeAccountBoxes()'));
   });
 }
