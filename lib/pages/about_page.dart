@@ -8,6 +8,7 @@ import '../services/app_logger.dart';
 import '../services/cf_challenge_logger.dart';
 import '../services/toast_service.dart';
 import '../services/update_checker_helper.dart';
+import '../services/update_error_text.dart';
 import '../services/update_service.dart';
 import '../l10n/s.dart';
 import '../utils/dialog_utils.dart';
@@ -183,7 +184,7 @@ class _AboutPageState extends State<AboutPage> {
     } catch (e) {
       if (!mounted) return;
       Navigator.of(context, rootNavigator: true).pop(); // 关闭加载对话框
-      _showErrorDialog(e.toString());
+      _showErrorDialog(updateCheckErrorText(context.l10n, e));
     }
   }
 
@@ -218,7 +219,7 @@ class _AboutPageState extends State<AboutPage> {
       builder: (context) => AlertDialog(
         icon: Icon(Symbols.error_rounded, size: 48, color: context.appColors.red),
         title: Text(context.l10n.about_checkUpdateFailed),
-        content: Text(context.l10n.about_checkUpdateError(error)),
+        content: Text(error),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(context).pop(),

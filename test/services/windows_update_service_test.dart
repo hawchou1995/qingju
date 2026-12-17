@@ -46,6 +46,7 @@ void main() {
       buildNumber: '1',
       buildSignature: '',
     );
+    UpdateService.resetForTesting();
   });
 
   group('update versions and channels', () {
@@ -138,6 +139,11 @@ void main() {
 
     test('switching channels uses the corresponding cache and ETag', () async {
       final adapter = _Adapter((request) {
+        if (request.uri.path.endsWith('/download/qingju-update.json')) {
+          // 稳定版先探测随发布清单，404 时回退 API；清单请求不得携带 API ETag。
+          expect(request.headers['If-None-Match'], isNull);
+          return ResponseBody.fromString('', 404);
+        }
         if (request.uri.path.endsWith('/latest')) {
           expect(request.headers['If-None-Match'], isNull);
           return response(release('v1.0.0'), etag: 'stable');
@@ -160,7 +166,8 @@ void main() {
 
       await service.setCheckBetaUpdates(false);
       expect((await service.checkForUpdate(useCache: true)).hasUpdate, isFalse);
-      expect(adapter.urls, hasLength(3));
+      // 清单探测 + 稳定版 API + Beta 列表 + Beta 重新验证（304）。
+      expect(adapter.urls, hasLength(4));
     });
 
     test(
@@ -169,6 +176,9 @@ void main() {
         installVersion('2.0.0-beta.10+123');
         var stablePublished = false;
         final adapter = _Adapter((request) {
+          if (request.uri.path.endsWith('/download/qingju-update.json')) {
+            return ResponseBody.fromString('', 404);
+          }
           if (request.uri.path.endsWith('/latest')) {
             return response(release('v2.0.1'));
           }
@@ -181,6 +191,8 @@ void main() {
 
         expect((await service.checkForUpdate()).hasUpdate, isFalse);
         stablePublished = true;
+        // 手动检查有 60 秒冷却，重置冷却后再验证发布后的新版本。
+        UpdateService.resetForTesting();
         final stable = await service.checkForUpdate();
         expect(stable.remoteVersion, '2.0.0');
         expect(stable.hasUpdate, isTrue);
@@ -220,16 +232,20 @@ void main() {
       'selects installer, preserves APKs and caches Windows metadata',
       () async {
         final prefs = await SharedPreferences.getInstance();
-        final adapter = _Adapter(
-          (_) => ResponseBody.fromString(
+        final adapter = _Adapter((request) {
+          if (request.uri.path.endsWith('/download/qingju-update.json')) {
+            // 稳定版清单探测失败后回退 GitHub API。
+            return ResponseBody.fromString('', 404);
+          }
+          return ResponseBody.fromString(
             jsonEncode(release()),
             200,
             headers: {
               Headers.contentTypeHeader: ['application/json'],
               'etag': ['test'],
             },
-          ),
-        );
+          );
+        });
         final service = UpdateService(
           dio: Dio()..httpClientAdapter = adapter,
           prefs: prefs,
@@ -248,9 +264,20 @@ void main() {
           (await service.checkForUpdate(useCache: true)).windowsAsset!.sha256,
           hash,
         );
-        expect(adapter.urls, hasLength(1));
+        // 清单探测 + GitHub API。
+        expect(adapter.urls, hasLength(2));
 
-        final notModified = _Adapter((_) => ResponseBody.fromString('', 304));
+        final notModified = _Adapter((request) {
+          if (request.uri.path.endsWith('/download/qingju-update.json')) {
+            // 清单请求不得携带 API ETag。
+            expect(request.headers['If-None-Match'], isNull);
+            return ResponseBody.fromString('', 404);
+          }
+          expect(request.headers['If-None-Match'], 'test');
+          return ResponseBody.fromString('', 304);
+        });
+        // 跳过 60 秒手动冷却，覆盖 304 缓存复用。
+        UpdateService.resetForTesting();
         final cached = await UpdateService(
           dio: Dio()..httpClientAdapter = notModified,
           prefs: prefs,
@@ -264,15 +291,18 @@ void main() {
       () async {
         final service = UpdateService(
           dio: Dio()
-            ..httpClientAdapter = _Adapter(
-              (_) => ResponseBody.fromString(
+            ..httpClientAdapter = _Adapter((request) {
+              if (request.uri.path.endsWith('/download/qingju-update.json')) {
+                return ResponseBody.fromString('', 404);
+              }
+              return ResponseBody.fromString(
                 jsonEncode(release(digest: false)),
                 200,
                 headers: {
                   Headers.contentTypeHeader: ['application/json'],
                 },
-              ),
-            ),
+              );
+            }),
         );
         final info = await service.checkForUpdate();
         expect(info.windowsAsset!.sha256, isNull);

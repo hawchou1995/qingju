@@ -1,0 +1,102 @@
+name: 青橘静态更新清单
+
+# 稳定正式版发布后，把 qingju-update.json 附加到同一个 GitHub Release，
+# 通过 https://github.com/<repo>/releases/latest/download/qingju-update.json 提供。
+# 三种入口共用同一实现：
+# - release published：人工用 gh 命令行等方式（非 GITHUB_TOKEN）发布正式版后自动触发；
+# - workflow_call：qingju-release.yml 的 publish 作业用 GITHUB_TOKEN 创建 Release，
+#   GitHub 不会为此触发 release published 事件，因此由该作业显式调用本工作流补挂清单；
+# - workflow_dispatch：按精确标签手动补生成（资产补齐后重跑，或为已发布正式版补挂）。
+# 只读取已发布 Release 的 REST JSON，只新增 qingju-update.json 一个资产：不发布 Release、
+# 不改标签、不覆盖已有资产、不把事件正文或标签拼进脚本，也不检出 Release 标签上的代码。
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: '精确标签（qingju-vX.Y.Z 或四段数字版本），必须指向已发布的正式版'
+        required: true
+        type: string
+  workflow_call:
+    inputs:
+      tag:
+        description: '精确标签（qingju-vX.Y.Z 或四段数字版本）'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: qingju-update-manifest-${{ github.repository }}-${{ github.event.release.tag_name || inputs.tag }}
+  cancel-in-progress: false
+
+jobs:
+  manifest:
+    name: 生成并附加 qingju-update.json
+    # 预发布不生成静态更新清单；正式版（含草稿转正）才继续。
+    if: github.event_name != 'release' || (github.event.release.draft == false && github.event.release.prerelease == false)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: 解析精确标签
+        id: target
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          EVENT_RELEASE_TAG: ${{ github.event.release.tag_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          if [ "${EVENT_NAME}" = "release" ]; then
+            tag="${EVENT_RELEASE_TAG}"
+          else
+            tag="${INPUT_TAG}"
+          fi
+          # 标签只允许固定前缀加三或四段数字版本，杜绝把任意字符串带进后续命令。
+          if [[ ! "${tag}" =~ ^qingju-v[0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]; then
+            echo "::error::标签格式非法，需要 qingju-vX.Y.Z 或四段数字版本：${tag}"
+            exit 1
+          fi
+          echo "tag=${tag}" >> "${GITHUB_OUTPUT}"
+      # 固定检出默认分支上的脚本，不检出 Release 标签指向的代码。
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          sparse-checkout: scripts/ci
+          persist-credentials: false
+      - name: 读取已发布 Release 的 REST JSON
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          TAG: ${{ steps.target.outputs.tag }}
+        run: |
+          set -euo pipefail
+          workdir="${RUNNER_TEMP}/qingju-update-manifest"
+          mkdir -p "${workdir}"
+          # 只按仓库和精确标签重新读取 REST，不信任事件里的正文或资产字段。
+          gh api "repos/${REPO}/releases/tags/${TAG}" > "${workdir}/release.json"
+      - name: 生成静态更新清单
+        env:
+          REPO: ${{ github.repository }}
+          TAG: ${{ steps.target.outputs.tag }}
+        run: |
+          set -euo pipefail
+          python3 scripts/ci/qingju_update_manifest.py generate \
+            --repo "${REPO}" \
+            --tag "${TAG}" \
+            --input "${RUNNER_TEMP}/qingju-update-manifest/release.json" \
+            --output "${RUNNER_TEMP}/qingju-update-manifest/qingju-update.json"
+      - name: 附加清单资产（不覆盖，重复运行自动跳过）
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          TAG: ${{ steps.target.outputs.tag }}
+        run: |
+          set -euo pipefail
+          python3 scripts/ci/qingju_update_manifest.py upload \
+            --repo "${REPO}" \
+            --tag "${TAG}" \
+            --manifest "${RUNNER_TEMP}/qingju-update-manifest/qingju-update.json"

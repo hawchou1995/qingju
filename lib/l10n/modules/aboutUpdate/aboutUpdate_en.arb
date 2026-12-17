@@ -3,7 +3,6 @@
   "about_appLogs": "App logs",
   "about_checkUpdate": "Check for updates",
   "about_checkBetaUpdates": "Check for beta updates",
-  "about_checkUpdateError": "Cannot check for updates.\nError: {error}",
   "about_checkUpdateFailed": "Update check failed",
   "about_develop": "Development",
   "about_developerMode": "Developer mode",
@@ -41,5 +40,7 @@
   "update_windowsReady": "The update has been downloaded and verified. Installation will close and restart Qingju. Save your work first.",
   "update_windowsInstalling": "Starting the installer. Qingju will close when the installer is ready and restart after updating.",
   "update_windowsInstallFailed": "Installation did not finish or was cancelled. Retry or download the installer from the release page.",
-  "update_rateLimited": "GitHub API rate limited, try later"
+  "update_rateLimited": "GitHub API rate limited, try later",
+  "update_checkFailed": "Failed to check for updates. Please try again later.",
+  "update_rateLimitedUntil": "GitHub API rate limited. Please try again after {time}."
 }

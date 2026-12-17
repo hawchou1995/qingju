@@ -600,3 +600,15 @@ jobs:
             应用内部版本为 ${{ needs.version.outputs.version }}（与 `pubspec.yaml` 一致）；各安装包文件名带版本号，并附 `BUILD-<platform>.txt` 与 `SHA256SUMS-<platform>.txt`。
             Android 使用固定测试证书签名；若与此前安装包的签名证书不一致，需先卸载旧包再安装。
           files: dist/*
+
+  # 静态更新清单：publish 作业用 GITHUB_TOKEN 创建 Release，不会触发 release published 事件，
+  # 因此正式版发布成功后显式调用可复用工作流补挂 qingju-update.json。
+  update-manifest:
+    name: 附加静态更新清单
+    needs: [version, publish]
+    if: github.event_name == 'workflow_dispatch' && inputs.mode == 'publish' && !inputs.prerelease
+    uses: ./.github/workflows/qingju-update-manifest.yml
+    with:
+      tag: ${{ needs.version.outputs.tag }}
+    permissions:
+      contents: write

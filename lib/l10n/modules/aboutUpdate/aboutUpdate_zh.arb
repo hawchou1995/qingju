@@ -3,14 +3,6 @@
   "about_appLogs": "应用日志",
   "about_checkUpdate": "检查更新",
   "about_checkBetaUpdates": "检查 Beta 更新",
-  "about_checkUpdateError": "无法检查更新，请稍后重试。\n错误信息: {error}",
-  "@about_checkUpdateError": {
-    "placeholders": {
-      "error": {
-        "type": "String"
-      }
-    }
-  },
   "about_checkUpdateFailed": "检查更新失败",
   "about_develop": "开发",
   "about_developerMode": "开发者模式",
@@ -55,5 +47,14 @@
   "update_windowsReady": "新版本已下载并校验完成。安装将关闭并重启青橘，请先保存正在编辑的内容。",
   "update_windowsInstalling": "正在启动安装程序。准备完成后，青橘将关闭并在更新后重新启动。",
   "update_windowsInstallFailed": "安装未完成或已取消。你可以重试，或前往发布页手动下载安装。",
-  "update_rateLimited": "GitHub API 请求过于频繁，请稍后再试"
+  "update_rateLimited": "GitHub API 请求过于频繁，请稍后再试",
+  "update_checkFailed": "检查更新失败，请稍后重试",
+  "update_rateLimitedUntil": "GitHub API 请求过于频繁，请在 {time} 后重试",
+  "@update_rateLimitedUntil": {
+    "placeholders": {
+      "time": {
+        "type": "String"
+      }
+    }
+  }
 }
