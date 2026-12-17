@@ -1,31 +1,31 @@
-name: 青橘 Release 构建与发布
+name: 青橘 Release 构建与发布（Apple arm64 CI 交叉补建）
 
-# 触发面刻意收窄：
-# - 只有 `qingju-v*` 标签或手动 workflow_dispatch 会进入本流水线，任何分支 push
-#   都不会触发（上游 build.yaml 只响应 `v*`，青橘标签不会误触发上游发版）。
-# - 标签 push 只构建：五端产物上传为 artifact，不创建 Release、不打标签。
-# - 只有手动运行并显式选择 `publish` 才会运行 publish job；正式发布由验收过
-#   build-only 产物的 `gh release create` 单独完成，复用这些 artifact。
-# - 版本号没有默认值：未填写时取 `pubspec.yaml` 的版本，且必须与 pubspec 完全一致。
+# 临时 CI 分支 ci/qingju-0.2.36-apple-arm64 专用（仅本次 Apple 交叉补建，不改候选树、不改已审源码）：
+# - 仅保留 workflow_dispatch 且只接受 mode=build-only：无标签触发、无 publish 作业，
+#   workflow 级 permissions 固定 contents: read，不授予任何发布权限。
+# - 只跑 Apple 两个作业（ios / macos），固定使用 GitHub 标准免费 Intel 镜像 macos-26-intel
+#   （x86_64，标准标签，非 larger runner；见 actions/runner-images README）。原 macos-26（arm64）
+#   连续两轮未获分配，故改在 Intel 宿主交叉构建：iOS arm64 无签名 IPA、macOS arm64 adhoc ZIP。
+# - 编译源码固定为候选提交 55c46be711f3565a74dba220a56baf17af0dfc56：所有 checkout 显式 ref，
+#   并在编译前用 git rev-parse HEAD 校验；BUILD 文件中的 commit 同样取自 git rev-parse HEAD。
+# - Flutter release 构建走 generic destination（macOS: generic/platform=macOS，iOS:
+#   generic/platform=iOS）；宿主 x86_64 只运行 SDK 工具，目标架构由 FLUXDO_MACOS_ARCH=arm64、
+#   FLUTTER_XCODE_EXCLUDED_ARCHS=x86_64 与 Rust --target aarch64-apple-* 决定。
 on:
-  push:
-    tags:
-      - 'qingju-v*'
   workflow_dispatch:
     inputs:
       mode:
-        description: 'build-only 只构建五端产物；publish 构建后创建 GitHub Release'
+        description: '仅支持 build-only（本 CI 分支不提供发布）'
         type: choice
         options:
           - build-only
-          - publish
         default: build-only
       version:
         description: '目标版本（qingju-vX.Y.Z 或 X.Y.Z）；留空则用 pubspec.yaml 的版本'
         required: false
         default: ''
       prerelease:
-        description: '发布为预发布（仅 publish 模式生效）'
+        description: '保留参数以兼容原触发命令；本分支忽略，不发布'
         type: boolean
         default: true
 
@@ -33,16 +33,16 @@ permissions:
   contents: read
 
 concurrency:
-  group: qingju-release-${{ github.ref }}
+  group: qingju-release-apple-ci-${{ github.ref }}
   cancel-in-progress: false
 
 env:
-  # 与 mise.toml 同步：flutter 3.50.2 / rust 1.96.0 / java temurin-21。
+  # 与 mise.toml 同步：flutter 3.50.2 / rust 1.96.0。
   FLUTTER_VERSION: '3.50.2'
   RUST_TOOLCHAIN: '1.96.0'
-  # 与 Flutter 3.50.2 的 FlutterExtension.ndkVersion 保持一致（android/app/build.gradle.kts
-  # 使用 flutter.ndkVersion），避免 Gradle 与 cargo-ndk 各自使用不同版本的 NDK。
-  ANDROID_NDK_VERSION: '28.2.13676358'
+  # 候选源码提交：checkout 的 ref 与编译前 HEAD 校验共用，禁止用 github.sha 代替。
+  SOURCE_SHA: '55c46be711f3565a74dba220a56baf17af0dfc56'
+  CI_BRANCH_REF: 'refs/heads/ci/qingju-0.2.36-apple-arm64'
 jobs:
   version:
     name: 校验版本
@@ -52,9 +52,38 @@ jobs:
       tag: ${{ steps.resolve.outputs.tag }}
       version: ${{ steps.resolve.outputs.version }}
     steps:
+      - name: 限定触发范围（仅 build-only 手动运行）
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REQUESTED_MODE: ${{ github.event.inputs.mode }}
+          REF: ${{ github.ref }}
+        run: |
+          set -euo pipefail
+          if [ "${EVENT_NAME}" != "workflow_dispatch" ]; then
+            echo "::error::本 CI 工作流只允许 workflow_dispatch 手动触发"
+            exit 1
+          fi
+          if [ "${REQUESTED_MODE}" != "build-only" ]; then
+            echo "::error::本 CI 工作流只允许 mode=build-only，收到：${REQUESTED_MODE}"
+            exit 1
+          fi
+          if [ "${REF}" != "${CI_BRANCH_REF}" ]; then
+            echo "::error::本 CI 工作流只允许在 ${CI_BRANCH_REF} 上运行，当前：${REF}"
+            exit 1
+          fi
       - uses: actions/checkout@v4
         with:
+          ref: 55c46be711f3565a74dba220a56baf17af0dfc56
           submodules: false
+      - name: 校验编译源码提交
+        run: |
+          set -euo pipefail
+          head_commit="$(git rev-parse HEAD)"
+          echo "HEAD=${head_commit}"
+          if [ "${head_commit}" != "${SOURCE_SHA}" ]; then
+            echo "::error::HEAD 与候选源码提交不一致：${head_commit} != ${SOURCE_SHA}"
+            exit 1
+          fi
       - name: 解析并校验版本
         id: resolve
         env:
@@ -86,7 +115,8 @@ jobs:
           echo "tag=qingju-v${version}" >> "${GITHUB_OUTPUT}"
           echo "version=${version}" >> "${GITHUB_OUTPUT}"
   # 发版前置门禁：验证 i18n 生成结果，跑站点边界、插件注册、资料统计配置、
-  # 登录回归与架构守卫；任一步失败则五端构建与发布都不执行（失败不会降级为跳过）。
+  # 登录回归与架构守卫；任一步失败则构建不执行（失败不会降级为跳过）。
+  # 原候选流水线已在同一源码 55c46be7 通过预检，这里原样保留作为门禁。
   preflight:
     name: 前置检查（i18n + 站点边界 + 登录回归 + 架构守卫）
     needs: [version]
@@ -95,7 +125,18 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: 55c46be711f3565a74dba220a56baf17af0dfc56
           submodules: recursive
+      - name: 校验编译源码提交
+        run: |
+          set -euo pipefail
+          head_commit="$(git rev-parse HEAD)"
+          echo "HEAD=${head_commit}"
+          if [ "${head_commit}" != "${SOURCE_SHA}" ]; then
+            echo "::error::HEAD 与候选源码提交不一致：${head_commit} != ${SOURCE_SHA}"
+            exit 1
+          fi
+          git submodule status
       - uses: subosito/flutter-action@v2
         with:
           flutter-version: ${{ env.FLUTTER_VERSION }}
@@ -172,22 +213,17 @@ jobs:
             test/services/webdav_bookmark_sync_service_test.dart
       - name: 架构守卫测试
         run: flutter test --no-pub test/architecture
-
   build:
-    name: 构建 ${{ matrix.platform }}
+    name: 构建 ${{ matrix.platform }}（macos-26-intel 交叉）
     needs: [version, preflight]
     strategy:
       fail-fast: false
       matrix:
         include:
-          - platform: android
-            os: ubuntu-24.04
           - platform: ios
-            os: macos-26
+            os: macos-26-intel
           - platform: macos
-            os: macos-26
-          - platform: windows
-            os: windows-2022
+            os: macos-26-intel
     runs-on: ${{ matrix.os }}
     timeout-minutes: 120
     env:
@@ -195,38 +231,54 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: 55c46be711f3565a74dba220a56baf17af0dfc56
           submodules: recursive
-      # ubuntu-latest 可用空间仅 ~14GB，Flutter + NDK + Rust 缓存 + Gradle 产物会写满磁盘。
-      - name: Free disk space
-        if: matrix.platform == 'android'
+      - name: 校验编译源码提交与宿主架构
         run: |
+          set -euo pipefail
+          head_commit="$(git rev-parse HEAD)"
+          echo "source HEAD=${head_commit}"
+          if [ "${head_commit}" != "${SOURCE_SHA}" ]; then
+            echo "::error::HEAD 与候选源码提交不一致：${head_commit} != ${SOURCE_SHA}"
+            exit 1
+          fi
+          git submodule status
+          host_arch="$(uname -m)"
+          echo "host arch=${host_arch} RUNNER_ARCH=${RUNNER_ARCH:-}"
+          if [ "${host_arch}" != "x86_64" ]; then
+            echo "::error::期望标准 Intel x86_64 宿主 macos-26-intel，实际 ${host_arch}"
+            exit 1
+          fi
+          if [ "${RUNNER_ARCH:-}" != "X64" ]; then
+            echo "::error::RUNNER_ARCH 应为 X64，实际 ${RUNNER_ARCH:-}"
+            exit 1
+          fi
+          sw_vers
           df -h /
-          sudo rm -rf \
-            /usr/share/dotnet \
-            /usr/local/lib/android/sdk/ndk \
-            /opt/ghc \
-            /usr/local/.ghcup \
-            /opt/hostedtoolcache/CodeQL \
-            /usr/share/swift \
-            /usr/local/share/powershell \
-            /usr/local/share/chromium
-          sudo docker image prune --all --force > /dev/null 2>&1 || true
-          df -h /
-      # Git for Windows 2.56+ 移除了自带的 unzip.exe，导致 subosito/flutter-action@v2
-      # 在 Windows 未命中缓存解压 Flutter SDK 时失败。
-      - name: Ensure unzip on Windows
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          if (-not (Get-Command unzip -ErrorAction SilentlyContinue)) {
-            choco install unzip -y --no-progress
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            "C:\ProgramData\chocolatey\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
-          }
+      # subosito/flutter-action@v2 的 architecture 默认取 runner.arch（此处 X64→x64），
+      # 这里显式指定 x64，确保下载的 Flutter SDK 与宿主工具（dart/gen_snapshot）在 Intel 宿主可执行。
       - uses: subosito/flutter-action@v2
         with:
           flutter-version: ${{ env.FLUTTER_VERSION }}
+          architecture: x64
           cache: true
+      - name: 校验 Flutter SDK 宿主工具架构
+        run: |
+          set -euo pipefail
+          flutter --version
+          flutter_root="${FLUTTER_ROOT:-}"
+          if [ -z "${flutter_root}" ]; then
+            flutter_root="$(cd "$(dirname "$(command -v flutter)")/.." && pwd)"
+          fi
+          echo "FLUTTER_ROOT=${flutter_root}"
+          dart_bin="${flutter_root}/bin/cache/dart-sdk/bin/dart"
+          test -x "${dart_bin}"
+          dart_archs="$(lipo -archs "${dart_bin}")"
+          echo "dart host tool archs=${dart_archs}"
+          case " ${dart_archs} " in
+            *" x86_64 "*) ;;
+            *) echo "::error::Flutter SDK 宿主工具不是 x86_64，无法在 Intel 宿主运行：${dart_archs}"; exit 1 ;;
+          esac
       # 先应用第三方 pub 包本地补丁，再解析依赖；flutterw 导入的 CLI 界面依赖 dart_console。
       - name: Install Flutter dependencies
         run: |
@@ -235,64 +287,22 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
+      - name: 校验 Rust 宿主工具链
+        run: |
+          set -euo pipefail
+          rustc -vV
+          host="$(rustc -vV | sed -n 's/^host: //p')"
+          if [ "${host}" != "x86_64-apple-darwin" ]; then
+            echo "::error::Rust 宿主工具链 ${host} 与 Intel 宿主不匹配"
+            exit 1
+          fi
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: core
-          key: qingju-release-${{ matrix.platform }}
-      - name: Android Java
-        if: matrix.platform == 'android'
-        uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '21'
-      - name: Restore stable Android debug keystore
-        if: matrix.platform == 'android'
-        env:
-          QINGJU_DEBUG_KEYSTORE_BASE64: ${{ secrets.QINGJU_DEBUG_KEYSTORE_BASE64 }}
-        run: |
-          if [ -z "$QINGJU_DEBUG_KEYSTORE_BASE64" ]; then
-            echo "::error::QINGJU_DEBUG_KEYSTORE_BASE64 secret is required"
-            exit 1
-          fi
-          mkdir -p "$HOME/.android"
-          printf '%s' "$QINGJU_DEBUG_KEYSTORE_BASE64" | base64 --decode > "$HOME/.android/debug.keystore"
-          chmod 600 "$HOME/.android/debug.keystore"
-          keytool -list -storetype JKS -keystore "$HOME/.android/debug.keystore" -storepass android -alias androiddebugkey >/dev/null 2>&1
-          {
-            printf 'storeFile=%s\n' "$HOME/.android/debug.keystore"
-            printf 'keyAlias=androiddebugkey\n'
-            printf 'storePassword=android\n'
-            printf 'keyPassword=android\n'
-          } > android/key.properties
-          chmod 600 android/key.properties
-      - name: Android Rust
-        if: matrix.platform == 'android'
-        run: |
-          rustup target add aarch64-linux-android
-          cargo install cargo-ndk --locked
-          sudo apt-get update && sudo apt-get install -y cmake
-      - name: Setup Android NDK
-        if: matrix.platform == 'android'
-        uses: android-actions/setup-android@v3
-        with:
-          packages: 'ndk;${{ env.ANDROID_NDK_VERSION }}'
-      - name: Configure Android NDK path
-        if: matrix.platform == 'android'
-        run: |
-          ndk_path="${ANDROID_HOME}/ndk/${ANDROID_NDK_VERSION}"
-          test -d "${ndk_path}"
-          echo "ANDROID_NDK_HOME=${ndk_path}" >> "${GITHUB_ENV}"
-          echo "ANDROID_NDK_ROOT=${ndk_path}" >> "${GITHUB_ENV}"
-      - name: Windows NASM
-        if: matrix.platform == 'windows'
-        uses: ilammy/setup-nasm@v1
-      # Apple jobs 使用标准 macos-26（arm64）镜像：旧的 macos-15 镜像默认 Xcode 16.4
-      # （MacOSX15.5 / iOS 18.5 SDK）缺少插件所需的新 API：
-      # - video_player_avfoundation 2.12.4：AVAsyncProperty.load(_:isolation:)
-      # - workmanager_apple 0.9.11：BGContinuedProcessingTask（iOS 26 SDK）
-      # 故显式选取镜像已安装的 Xcode 26.x；候选按新到旧固定枚举，全部缺失时明确报错。
+          key: qingju-release-apple-intel-${{ matrix.platform }}
+      # 标准 macos-26-intel（x86_64）镜像自带 Xcode 26.x（官方 macOS-26 镜像说明列出 26.3 等，
+      # 默认 26.6）；与候选 Apple 作业一致按新到旧固定枚举，全部缺失时明确报错。
       - name: Select Xcode 26
-        if: matrix.platform == 'ios' || matrix.platform == 'macos'
         run: |
           set -euo pipefail
           selected=""
@@ -320,7 +330,6 @@ jobs:
             echo "iOS SDK: $(xcrun --sdk iphoneos --show-sdk-version)"
           fi
       - name: Configure Git for CocoaPods
-        if: matrix.platform == 'ios' || matrix.platform == 'macos'
         run: git config --global url."https://x-access-token:${{ github.token }}@github.com/".insteadOf "https://github.com/"
       - name: Configure macOS package authentication
         if: matrix.platform == 'macos'
@@ -328,13 +337,15 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: bash scripts/ci/macos/setup_package_auth.sh
       - name: Apple Rust
-        if: matrix.platform == 'ios' || matrix.platform == 'macos'
-        run: rustup target add aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios aarch64-apple-darwin x86_64-apple-darwin
+        run: |
+          set -euo pipefail
+          rustup target add aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios aarch64-apple-darwin x86_64-apple-darwin
+          for target in aarch64-apple-darwin aarch64-apple-ios aarch64-apple-ios-sim; do
+            rustup target list --installed | grep -qx "${target}" || { echo "::error::缺少 Rust target ${target}"; exit 1; }
+          done
+          rustup target list --installed
       - name: Prepare
         run: dart tool/project_prep.dart app
-      - name: Build Android ARM64 debug signed
-        if: matrix.platform == 'android'
-        run: dart tool/flutterw.dart build apk --debug --target-platform android-arm64
       - name: Build iOS unsigned
         if: matrix.platform == 'ios'
         run: dart tool/flutterw.dart build ios --release --no-codesign
@@ -344,139 +355,126 @@ jobs:
           FLUXDO_MACOS_ARCH: arm64
           FLUTTER_XCODE_EXCLUDED_ARCHS: x86_64
         run: dart tool/flutterw.dart build macos --release
-      - name: Build Windows x64
-        if: matrix.platform == 'windows'
-        run: dart tool/flutterw.dart build windows --release
-      - name: Package Android
-        if: matrix.platform == 'android'
-        run: |
-          mkdir -p dist
-          unzip -l build/app/outputs/flutter-apk/app-debug.apk | grep -q "lib/arm64-v8a/libfluxdo_core.so"
-          cp build/app/outputs/flutter-apk/app-debug.apk dist/qingju-android-arm64-debug.apk
-      - name: Package iOS
+      - name: 校验架构并打包 iOS
         if: matrix.platform == 'ios'
         run: |
+          set -euo pipefail
+          require_arch() {
+            # $1=文件 $2=arm64-only（禁止任何非 arm64 架构）或 arm64-required（仅要求含 arm64）
+            local path="$1" mode="$2" archs
+            if [ ! -f "${path}" ]; then
+              echo "::error::缺少产物: ${path}"
+              exit 1
+            fi
+            archs="$(lipo -archs "${path}")"
+            echo "  ${path}: ${archs}"
+            case " ${archs} " in
+              *" arm64 "*) ;;
+              *) echo "::error::${path} 缺少 arm64 架构（实际：${archs}）"; exit 1 ;;
+            esac
+            if [ "${mode}" = "arm64-only" ]; then
+              case " ${archs} " in
+                *" x86_64 "*|*" i386 "*|*" armv7 "*|*" armv7s "*|*" arm64e "*)
+                  echo "::error::${path} 含非 arm64 架构（实际：${archs}）"; exit 1 ;;
+              esac
+            fi
+          }
+          app="build/ios/iphoneos/Runner.app"
+          test -d "${app}"
+          require_arch "${app}/Runner" arm64-only
+          require_arch ios/rust_libs/device/libfluxdo_core.a arm64-only
+          while IFS= read -r f; do
+            case "$(file -b "${f}")" in
+              Mach-O*) require_arch "${f}" arm64-only ;;
+            esac
+          done <<< "$(find "${app}" -type f)"
           mkdir -p dist/Payload
-          cp -R build/ios/iphoneos/Runner.app dist/Payload/
-          cd dist
-          zip -qr qingju-ios-arm64-unsigned.ipa Payload
-          rm -rf Payload
-      - name: Package macOS
+          cp -R "${app}" dist/Payload/
+          ( cd dist && zip -qr qingju-ios-arm64-unsigned.ipa Payload )
+          rm -rf dist/Payload
+      - name: 校验架构、签名并打包 macOS
         if: matrix.platform == 'macos'
         run: |
+          set -euo pipefail
+          require_arch() {
+            # $1=文件 $2=arm64-only（禁止任何非 arm64 架构）或 arm64-required（仅要求含 arm64）
+            local path="$1" mode="$2" archs
+            if [ ! -f "${path}" ]; then
+              echo "::error::缺少产物: ${path}"
+              exit 1
+            fi
+            archs="$(lipo -archs "${path}")"
+            echo "  ${path}: ${archs}"
+            case " ${archs} " in
+              *" arm64 "*) ;;
+              *) echo "::error::${path} 缺少 arm64 架构（实际：${archs}）"; exit 1 ;;
+            esac
+            if [ "${mode}" = "arm64-only" ]; then
+              case " ${archs} " in
+                *" x86_64 "*|*" i386 "*|*" armv7 "*|*" armv7s "*|*" arm64e "*)
+                  echo "::error::${path} 含非 arm64 架构（实际：${archs}）"; exit 1 ;;
+              esac
+            fi
+          }
           mkdir -p dist
           app=$(find build/macos/Build/Products/Release -maxdepth 1 -name '*.app' -print -quit)
           test -n "$app"
-          test -f "$app/Contents/Frameworks/libfluxdo_core.dylib"
+          main_exec="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Contents/Info.plist")"
+          echo "app=${app} executable=${main_exec}"
+          # 本次交叉编译产物必须为纯 arm64，杜绝把 x64 产物冒充 arm64。
+          require_arch "$app/Contents/MacOS/${main_exec}" arm64-only
+          require_arch "$app/Contents/Frameworks/libfluxdo_core.dylib" arm64-only
+          require_arch "$app/Contents/Frameworks/App.framework/App" arm64-only
+          # SDK 预置 FlutterMacOS.framework 与 quickjs_engine 随源码补丁附带的预编译通用 dylib
+          # （x86_64+arm64）可能带 x86_64 切片：只要求含 arm64 并打印实际架构，主程序为纯 arm64。
+          require_arch "$app/Contents/Frameworks/FlutterMacOS.framework/FlutterMacOS" arm64-required
+          require_arch "$app/Contents/Frameworks/libquickjs_c_bridge_plugin.dylib" arm64-required
+          while IFS= read -r f; do
+            case "$(file -b "${f}")" in
+              Mach-O*) require_arch "${f}" arm64-required ;;
+            esac
+          done <<< "$(find "$app" -type f)"
           codesign --verify --deep --strict "$app"
+          codesign -dv --verbose=2 "$app" 2>&1 | tee "${RUNNER_TEMP}/qingju-macos-codesign.txt" || true
+          grep -q 'Signature=adhoc' "${RUNNER_TEMP}/qingju-macos-codesign.txt" || { echo "::error::macOS 产物不是 adhoc 签名"; exit 1; }
           ditto -c -k --sequesterRsrc --keepParent "$app" dist/qingju-macos-arm64-adhoc.zip
-      - name: Package Windows
-        if: matrix.platform == 'windows'
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory dist -Force
-          if (!(Test-Path build/windows/x64/runner/Release/qingju.exe)) { throw '应用未生成' }
-          if (!(Test-Path build/windows/x64/runner/Release/native/fluxdo_core.dll)) { throw '缺少 native/fluxdo_core.dll' }
-          Compress-Archive -Path build/windows/x64/runner/Release/* -DestinationPath dist/qingju-windows-x64.zip
       - name: Hash and provenance
-        shell: pwsh
         run: |
-          $version = $env:QINGJU_RELEASE_TAG -replace '^qingju-v', ''
-          if ($version -notmatch '^\d+(\.\d+){2,3}$') { throw '发布标签版本格式无效' }
-          Get-ChildItem dist -File | ForEach-Object {
-            Rename-Item $_.FullName ($_.Name -replace '^qingju-', "qingju-$version-")
-          }
-          $files = Get-ChildItem dist -File
-          if (!$files) { throw '没有产物' }
-          $files | Get-FileHash -Algorithm SHA256 | ForEach-Object { "$($_.Hash.ToLower())  $(Split-Path $_.Path -Leaf)" } | Set-Content "dist/SHA256SUMS-${{ matrix.platform }}.txt"
-          "commit=$env:GITHUB_SHA`nplatform=${{ matrix.platform }}`nrun=$env:GITHUB_RUN_ID" | Set-Content "dist/BUILD-${{ matrix.platform }}.txt"
+          set -euo pipefail
+          version="${QINGJU_RELEASE_TAG#qingju-v}"
+          [[ "${version}" =~ ^[0-9]+(\.[0-9]+){2,3}$ ]] || { echo '::error::发布标签版本格式无效'; exit 1; }
+          head_commit="$(git rev-parse HEAD)"
+          echo "source HEAD=${head_commit}"
+          if [ "${head_commit}" != "${SOURCE_SHA}" ]; then
+            echo "::error::工作树 HEAD=${head_commit} 与候选源码提交不一致"
+            exit 1
+          fi
+          test -d dist
+          for f in dist/qingju-*; do
+            test -f "$f" || continue
+            base="$(basename "$f")"
+            mv "$f" "dist/qingju-${version}-${base#qingju-}"
+          done
+          ls -l dist
+          ( cd dist && shasum -a 256 qingju-* > "SHA256SUMS-${{ matrix.platform }}.txt" )
+          {
+            echo "commit=${head_commit}"
+            echo "platform=${{ matrix.platform }}"
+            echo "run=${GITHUB_RUN_ID}"
+            echo "run_attempt=${GITHUB_RUN_ATTEMPT}"
+            echo "event=${GITHUB_EVENT_NAME}"
+            echo "ref=${GITHUB_REF}"
+            echo "workflow_ref=${GITHUB_WORKFLOW_REF}"
+            echo "workflow_sha=${GITHUB_WORKFLOW_SHA}"
+            echo "workflow_commit=${GITHUB_SHA}"
+            echo "runner=${RUNNER_NAME:-}"
+            echo "runner_arch=${RUNNER_ARCH:-}"
+            echo "host_arch=$(uname -m)"
+          } > "dist/BUILD-${{ matrix.platform }}.txt"
+          cat "dist/SHA256SUMS-${{ matrix.platform }}.txt" "dist/BUILD-${{ matrix.platform }}.txt"
       - uses: actions/upload-artifact@v4
         with:
           name: release-${{ matrix.platform }}
           path: dist/*
           if-no-files-found: error
           retention-days: 7
-
-  linux:
-    name: 构建 linux
-    needs: [version, preflight]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 120
-    env:
-      QINGJU_RELEASE_TAG: ${{ needs.version.outputs.tag }}
-      # 便于诊断编译失败：需要时置为 --verbose。
-      FLUXDO_LINUX_BUILD_FLAGS: ${{ vars.FLUXDO_LINUX_BUILD_FLAGS }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          submodules: recursive
-      - name: Build Linux in Arch with WPE
-        run: |
-          docker run --rm -v "$GITHUB_WORKSPACE:/project" -w /project \
-            -e FLUTTER_VERSION="${FLUTTER_VERSION}" \
-            -e RUST_TOOLCHAIN="${RUST_TOOLCHAIN}" \
-            -e FLUXDO_LINUX_BUILD_FLAGS="$FLUXDO_LINUX_BUILD_FLAGS" \
-            archlinux:base-20260906.0.587075 bash scripts/ci/linux/qingju_container.sh
-          sudo chown -R "$(id -u):$(id -g)" .artifacts build
-          mkdir -p dist
-          version="${QINGJU_RELEASE_TAG#qingju-v}"
-          [[ "$version" =~ ^[0-9]+(\.[0-9]+){2,3}$ ]] || { echo '发布标签版本格式无效'; exit 1; }
-          cp .artifacts/linux/fluxdo-linux-bundle.tar.gz "dist/qingju-$version-linux-x64.tar.gz"
-          sha256sum "dist/qingju-$version-linux-x64.tar.gz" > "dist/SHA256SUMS-linux.txt"
-          {
-            echo "commit=$GITHUB_SHA"
-            echo "platform=linux-x64"
-            echo "run=$GITHUB_RUN_ID"
-          } > "dist/BUILD-linux.txt"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: release-linux
-          path: dist/*
-          if-no-files-found: error
-          retention-days: 7
-
-  # 唯一的发布入口：只有手动 workflow_dispatch 且显式选择 publish 才会发布；
-  # 标签 push 一律只构建（正式发版走 `gh release create` 复用 build-only 产物）。
-  publish:
-    name: 发布 Release
-    needs: [version, preflight, build, linux]
-    # 发布许可：只有手动运行且显式选择 publish 模式；标签 push 不再构成发布许可。
-    if: github.event_name == 'workflow_dispatch' && inputs.mode == 'publish'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    permissions:
-      contents: write
-    env:
-      QINGJU_RELEASE_TAG: ${{ needs.version.outputs.tag }}
-      QINGJU_RELEASE_VERSION: ${{ needs.version.outputs.version }}
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          path: dist
-          pattern: release-*
-          merge-multiple: true
-      - name: List assets
-        run: |
-          ls -l dist
-          cat dist/BUILD-*.txt
-      - name: Publish release
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ env.QINGJU_RELEASE_TAG }}
-          name: 青橘 ${{ env.QINGJU_RELEASE_TAG }}
-          target_commitish: ${{ github.sha }}
-          draft: false
-          prerelease: ${{ inputs.prerelease }}
-          generate_release_notes: true
-          body: |
-            青橘社区官方客户端，基于 FluxDO（GPL-3.0）独立开发，保留原作者署名与 GPL-3.0；青橘不是 FluxDO 官方产品。
-
-            - Android：ARM64 debug 测试签名 APK，可侧载。
-            - iOS：无签名 IPA，需自备证书重签。
-            - macOS：ARM64 adhoc 签名，未公证。
-            - Windows：x64 解压即用。
-            - Linux：x64 压缩包，需兼容的 glibc/GTK3/WPE 环境。
-
-            应用内部版本为 ${{ needs.version.outputs.version }}（与 `pubspec.yaml` 一致）；各安装包文件名带版本号，并附 `BUILD-<platform>.txt` 与 `SHA256SUMS-<platform>.txt`。
-            Android 使用固定测试证书签名；若与此前安装包的签名证书不一致，需先卸载旧包再安装。
-          files: dist/*
