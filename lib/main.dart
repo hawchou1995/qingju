@@ -1346,6 +1346,8 @@ class _MainPageState extends ConsumerState<MainPage>
   bool _doubleBackExitArmed = false;
   Timer? _doubleBackExitTimer;
   bool _clipboardCheckInFlight = false;
+  /// 根导航就绪后通知服务才会消费冷启动落点（MainPage 首帧 post-frame 置位）。
+  bool _notificationNavReady = false;
 
   // 不能是 const，需要传入 isActive
 
@@ -1393,6 +1395,9 @@ class _MainPageState extends ConsumerState<MainPage>
       // 标记应用已就绪（MainPage 在 PreheatGate 之后才挂载）
       ref.read(appReadyProvider.notifier).state = true;
       BrowserTrustCoordinator.instance.setNavigatorContext(context);
+      // 根导航已就绪：通知服务只在导航与最终登录态都确认后消费一次冷启动点击
+      _notificationNavReady = true;
+      _syncNotificationSession(ref.read(currentUserProvider));
 
       // 初始化 Deep Link 服务
       DeepLinkService.instance.initialize(context);
@@ -1457,6 +1462,7 @@ class _MainPageState extends ConsumerState<MainPage>
     ) {
       final previousUser = previous?.value;
       final user = next.value;
+      _syncNotificationSession(next);
       if (previousUser == null && user != null) {
         BrowserTrustCoordinator.instance.startClearanceRefresh(
           reason: 'current_user_ready',
@@ -1541,6 +1547,13 @@ class _MainPageState extends ConsumerState<MainPage>
         _reviewableCountsSub = null;
       }
     }, fireImmediately: true);
+  }
+
+  /// 只在根导航就绪且登录态是最终确认的 [AsyncData] 时同步给通知服务：
+  /// build/首帧前不消费，[AsyncError] 也不当作已登出丢弃冷启动落点。
+  void _syncNotificationSession(AsyncValue<User?> state) {
+    if (!_notificationNavReady || state is! AsyncData<User?>) return;
+    LocalNotificationService().onSessionReady(state.value);
   }
 
   Future<void> _autoCheckUpdate() async {

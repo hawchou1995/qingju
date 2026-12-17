@@ -140,6 +140,14 @@ enum NotificationType {
   }
 }
 
+/// 解析通知 JSON 中可能为数字或数字字符串的整数字段。
+int? parseNotificationInt(Object? raw) {
+  if (raw is int) return raw;
+  if (raw is num) return raw.toInt();
+  if (raw is String) return int.tryParse(raw.trim());
+  return null;
+}
+
 /// 通知详细数据
 class NotificationData {
   final String? displayUsername;
@@ -158,6 +166,9 @@ class NotificationData {
   final String? username2;
   final String? avatarTemplate;
   final String? boostRaw;
+
+  /// mentioned 通知携带的审核项 id；有效正整数时落点为 `/review/<id>`。
+  final int? reviewableId;
 
   /// Chat 通知(chat_mention/chat_message 等)落点
   final int? chatChannelId;
@@ -181,6 +192,7 @@ class NotificationData {
     this.username2,
     this.avatarTemplate,
     this.boostRaw,
+    this.reviewableId,
     this.chatChannelId,
     this.chatMessageId,
     this.chatThreadId,
@@ -204,6 +216,7 @@ class NotificationData {
       username2: json['username2'] as String?,
       avatarTemplate: json['acting_user_avatar_template'] as String? ?? json['avatar_template'] as String?,
       boostRaw: json['boost_raw'] as String?,
+      reviewableId: parseNotificationInt(json['reviewable_id']),
       chatChannelId: json['chat_channel_id'] as int?,
       chatMessageId: json['chat_message_id'] as int?,
       chatThreadId: json['chat_thread_id'] as int?,

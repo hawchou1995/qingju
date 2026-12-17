@@ -7,6 +7,7 @@ import '../../models/notification.dart';
 import '../discourse_providers.dart';
 import '../preferences_provider.dart';
 import '../../utils/blocked_user_filter.dart';
+import '../../utils/notification_target.dart';
 import 'models.dart';
 import 'message_bus_service_provider.dart';
 import 'session_channel_providers.dart';
@@ -343,6 +344,25 @@ class NotificationAlertChannelNotifier extends Notifier<void> {
         final parsedType = notificationType != null
             ? NotificationType.fromId(notificationType)
             : null;
+        final currentUsername =
+            ref.read(currentUserProvider).value?.username ?? '';
+        final groupName = data['group_name'];
+        final displayUsername = data['display_username'];
+        final postUrl = data['post_url'];
+        final payload = buildNotificationPayload(
+          notificationType: parsedType,
+          topicId: topicId,
+          postNumber: postNumber,
+          isPrivateMessage:
+              parsedType == NotificationType.privateMessage ||
+              parsedType == NotificationType.invitedToPrivateMessage,
+          reviewableId: parseNotificationInt(data['reviewable_id']),
+          groupName: groupName is String ? groupName : null,
+          username: username,
+          displayUsername: displayUsername is String ? displayUsername : null,
+          currentUsername: currentUsername,
+          postUrl: postUrl is String ? postUrl : null,
+        );
         LocalNotificationService().show(
           title: title,
           body: body,
@@ -352,6 +372,7 @@ class NotificationAlertChannelNotifier extends Notifier<void> {
           isPrivateMessage:
               parsedType == NotificationType.privateMessage ||
               parsedType == NotificationType.invitedToPrivateMessage,
+          payload: payload,
           // 单聊排版:首行仍是话题标题、正文仍是摘要,只是发送者头像
           // 占左侧图标位。不用群聊排版 —— 它会在摘要前加「发送者:」,
           // 而点赞等通知的摘要是自己的帖子,会被误读成对方说的话。
@@ -360,7 +381,7 @@ class NotificationAlertChannelNotifier extends Notifier<void> {
                   id: 'topic_${topicId}_${username.toLowerCase()}',
                   title: title,
                   senderUsername: username,
-                  selfName: ref.read(currentUserProvider).value?.username ?? '',
+                  selfName: currentUsername,
                   isGroup: false,
                 )
               : null,

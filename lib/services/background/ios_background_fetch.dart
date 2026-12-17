@@ -11,6 +11,7 @@ import '../network/cookie/csrf_token_service.dart';
 import '../network/core/net_core_http_adapter.dart';
 import '../network/discourse_dio.dart';
 import '../../models/notification.dart';
+import '../../utils/notification_target.dart';
 import '../../modules/metaverse/host/metaverse_system_wake.dart';
 
 /// iOS 后台任务标识符
@@ -134,6 +135,22 @@ void callbackDispatcher() {
           final parsedType = notificationType != null
               ? NotificationType.fromId(notificationType)
               : null;
+          final groupName = data['group_name'];
+          final displayUsername = data['display_username'];
+          final postUrl = data['post_url'];
+          final payload = buildNotificationPayload(
+            notificationType: parsedType,
+            topicId: topicId,
+            postNumber: postNumber,
+            isPrivateMessage:
+                parsedType == NotificationType.privateMessage ||
+                parsedType == NotificationType.invitedToPrivateMessage,
+            reviewableId: parseNotificationInt(data['reviewable_id']),
+            groupName: groupName is String ? groupName : null,
+            username: username,
+            displayUsername: displayUsername is String ? displayUsername : null,
+            postUrl: postUrl is String ? postUrl : null,
+          );
           await LocalNotificationService().show(
             title: title,
             body: body,
@@ -142,6 +159,7 @@ void callbackDispatcher() {
             isPrivateMessage:
                 parsedType == NotificationType.privateMessage ||
                 parsedType == NotificationType.invitedToPrivateMessage,
+            payload: payload,
           );
         }
       }

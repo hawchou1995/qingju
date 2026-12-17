@@ -7,10 +7,14 @@ import '../models/notification.dart';
 import '../providers/discourse_providers.dart';
 import '../pages/badge_page.dart';
 import '../pages/chat/channel/chat_channel_page.dart';
+import '../pages/group_page.dart';
 import '../pages/topic_detail_page/topic_detail_page.dart';
 import '../pages/user_profile_page.dart';
+import '../pages/webview_page.dart';
 import '../services/local_notification_service.dart';
+import '../services/toast_service.dart';
 import '../utils/dialog_utils.dart';
+import '../utils/notification_target.dart';
 import '../widgets/common/page_dialog.dart';
 import '../widgets/layout/master_detail_layout.dart';
 import '../widgets/notification/notification_item.dart';
@@ -37,77 +41,52 @@ void openNotificationPage(BuildContext context, Widget page) {
   }
 }
 
-/// 通知 → 落点页面。null = 该通知没有可打开的目标(如入群申请通过)。
+/// 把落点描述构建成实际页面；只对当前要打开的通知调用。
 ///
 /// 话题/私信共用 TopicDetailPage,无需辨 archetype;
 /// autoSwitchToMasterDetail 保持关闭 —— 通知打开的是临时查看面,中途
 /// 拉宽窗口保持原样,不自动折叠进工作区栈(私信话题会折进错误的栈,
 /// 这正是弹窗方案要消灭的分支)。
-Widget? _notificationTargetPage(
-  DiscourseNotification notification, {
+Widget buildNotificationTargetPage(
+  NotificationTarget target, {
+  String? title,
   String? currentUsername,
 }) {
-  switch (notification.notificationType) {
-    case NotificationType.inviteeAccepted:
-    case NotificationType.following:
-      final username = notification.username;
-      if (username == null) return null;
-      return UserProfilePage(username: username);
+  switch (target) {
+    case NotificationTopicTarget():
+      return TopicDetailPage(
+        topicId: target.topicId,
+        scrollToPostNumber: target.postNumber,
+        highlightBoostUsername: target.boostUsername,
+        initialRevisionPostNumber: target.editedPostNumber,
+        initialRevisionNumber: target.editedRevisionNumber,
+      );
 
-    case NotificationType.grantedBadge:
-      final badgeId = notification.data.badgeId;
-      if (badgeId == null) return null;
+    case NotificationProfileTarget():
+      return UserProfilePage(username: target.username);
+
+    case NotificationBadgeTarget():
       return BadgePage(
-        badgeId: badgeId,
-        badgeSlug: notification.data.badgeSlug,
+        badgeId: target.badgeId,
+        badgeSlug: target.badgeSlug,
         username: currentUsername,
       );
 
-    case NotificationType.membershipRequestAccepted:
-      return null;
-
-    case NotificationType.boost:
-      if (notification.topicId == null) return null;
-      return TopicDetailPage(
-        topicId: notification.topicId!,
-        scrollToPostNumber: notification.postNumber,
-        highlightBoostUsername: notification.data.displayUsername,
-      );
-
-    case NotificationType.edited:
-      // 帖子被编辑通知:跳转到对应话题 + 打开编辑历史 modal 到指定
-      // revision。对齐网页版 `edited.js` 的 setLastEditNotificationClick。
-      if (notification.topicId == null) return null;
-      return TopicDetailPage(
-        topicId: notification.topicId!,
-        scrollToPostNumber: notification.postNumber,
-        initialRevisionPostNumber: notification.postNumber,
-        initialRevisionNumber: notification.data.revisionNumber,
-      );
-
-    case NotificationType.chatMention:
-    case NotificationType.chatMessage:
-    case NotificationType.chatInvitation:
-    case NotificationType.chatGroupMention:
-    case NotificationType.chatQuotedPost:
-    case NotificationType.chatWatchedThread:
-      // Chat 通知直达聊天窗;payload 带 chat_channel_id(源码
-      // notify_mentioned/notify_watching 均写入)
-      final channelId = notification.data.chatChannelId;
-      if (channelId == null) return null;
+    case NotificationChatTarget():
       return ChatChannelPage(
-        channelId: channelId,
+        channelId: target.channelId,
         // 带消息 id 时锚点定位到那条消息并高亮
-        initialMessageId: notification.data.chatMessageId,
+        initialMessageId: target.messageId,
       );
 
-    default:
-      // privateMessage/posted/liked/reaction 等所有话题类落点
-      if (notification.topicId == null) return null;
-      return TopicDetailPage(
-        topicId: notification.topicId!,
-        scrollToPostNumber: notification.postNumber,
-      );
+    case NotificationGroupTarget():
+      return GroupPage(name: target.name);
+
+    case NotificationWebTarget():
+      final uri = resolveNotificationWebUri(target.path);
+      if (uri == null) return const SizedBox.shrink();
+      // 复用内置浏览器的同站登录态与深链拦截，不把通知字段交给外链/深链。
+      return WebViewPage(url: uri.toString(), title: title);
   }
 }
 
@@ -156,27 +135,53 @@ void handleNotificationTap(
   _markNotificationRead(container, notification);
 
   final currentUsername = ref.read(currentUserProvider).value?.username;
-  final page = _notificationTargetPage(
+  final target = resolveNotificationTarget(
     notification,
     currentUsername: currentUsername,
   );
-  if (page == null) return;
+  if (target == null) {
+    // 没有可打开目标时也要给出可理解提示，不能只标已读后静默。
+    ToastService.showInfo(context.l10n.common_loadFailed);
+    return;
+  }
 
   if (!MasterDetailLayout.canShowBothPanesFor(context)) {
+    final page = buildNotificationTargetPage(
+      target,
+      title: notification.title,
+      currentUsername: currentUsername,
+    );
     _rootNavigator(context)?.push(InteractionPageRoute(builder: (_) => page));
     return;
   }
 
-  // 大屏:可翻页的通知弹窗。播放列表只保留有落点的通知,
-  // 上一条/下一条不会停在"点了没反应"的条目上。
-  final playlist = (siblings ?? [notification])
-      .where(
-        (n) =>
-            _notificationTargetPage(n, currentUsername: currentUsername) !=
-            null,
-      )
-      .toList(growable: false);
-  final initialIndex = playlist.indexWhere((n) => n.id == notification.id);
+  // 大屏:可翻页的通知弹窗。播放列表只保留有落点的通知,只解析轻量目标,
+  // 不提前创建页面;当前条目复用已解析的 target,不重复查找。
+  final playlist = <_NotificationPlaylistEntry>[];
+  for (final sibling in siblings ?? [notification]) {
+    final siblingTarget = sibling.id == notification.id
+        ? target
+        : resolveNotificationTarget(
+            sibling,
+            currentUsername: currentUsername,
+          );
+    if (siblingTarget != null) {
+      playlist.add(_NotificationPlaylistEntry(sibling, siblingTarget));
+    }
+  }
+  if (playlist.isEmpty) {
+    // 防御性兜底：siblings 不含当前条目时也不打开空播放列表。
+    final page = buildNotificationTargetPage(
+      target,
+      title: notification.title,
+      currentUsername: currentUsername,
+    );
+    _rootNavigator(context)?.push(InteractionPageRoute(builder: (_) => page));
+    return;
+  }
+  final initialIndex = playlist.indexWhere(
+    (entry) => entry.notification.id == notification.id,
+  );
 
   showAppGeneralDialog<void>(
     context: context,
@@ -191,6 +196,14 @@ void handleNotificationTap(
       );
     },
   );
+}
+
+/// 大屏通知弹窗的播放条目：通知 + 已解析的轻量落点。
+class _NotificationPlaylistEntry {
+  const _NotificationPlaylistEntry(this.notification, this.target);
+
+  final DiscourseNotification notification;
+  final NotificationTarget target;
 }
 
 /// 大屏通知弹窗 + 上一条/下一条翻页 + 通知列表
@@ -209,7 +222,7 @@ class _NotificationPagerDialog extends StatefulWidget {
     required this.currentUsername,
   });
 
-  final List<DiscourseNotification> playlist;
+  final List<_NotificationPlaylistEntry> playlist;
   final int initialIndex;
 
   /// 弹窗生命周期长于发起方 widget(快捷面板点击后即收起销毁),
@@ -228,7 +241,9 @@ class _NotificationPagerDialogState extends State<_NotificationPagerDialog>
 
   /// 本次弹窗会话内已补标已读的通知(播放列表是打开时的快照,provider
   /// 里的已读更新不会流回来,列表条目的未读圆点靠这份本地覆盖消隐)
-  late final Set<int> _locallyRead = {widget.playlist[widget.initialIndex].id};
+  late final Set<int> _locallyRead = {
+    widget.playlist[widget.initialIndex].notification.id,
+  };
 
   /// 窄弹窗模式的列表抽屉开合
   late final AnimationController _drawerController = AnimationController(
@@ -246,7 +261,7 @@ class _NotificationPagerDialogState extends State<_NotificationPagerDialog>
     if (index < 0 || index >= widget.playlist.length) return;
     if (closeDrawer) _drawerController.reverse();
     if (index == _index) return;
-    final notification = widget.playlist[index];
+    final notification = widget.playlist[index].notification;
     setState(() {
       _index = index;
       _locallyRead.add(notification.id);
@@ -257,7 +272,8 @@ class _NotificationPagerDialogState extends State<_NotificationPagerDialog>
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final notification = widget.playlist[_index];
+    final entry = widget.playlist[_index];
+    final notification = entry.notification;
     final hasMultiple = widget.playlist.length > 1;
     // 常驻侧栏需要 880(内容) + 332(列表) + 页边距的空间
     final useSidebar =
@@ -312,20 +328,18 @@ class _NotificationPagerDialogState extends State<_NotificationPagerDialog>
           ),
         ],
       ],
-      builder: (_) =>
-          _notificationTargetPage(
-            notification,
-            currentUsername: widget.currentUsername,
-          ) ??
-          const SizedBox.shrink(),
+      builder: (_) => buildNotificationTargetPage(
+        entry.target,
+        title: notification.title,
+        currentUsername: widget.currentUsername,
+      ),
       // 全屏打开当前条目(播放列表已滤掉无落点通知,页面必然非 null);
       // 全屏后翻页/列表随弹窗一起退场,回来重新从通知入口进即可
-      fullscreenBuilder: (_) =>
-          _notificationTargetPage(
-            notification,
-            currentUsername: widget.currentUsername,
-          ) ??
-          const SizedBox.shrink(),
+      fullscreenBuilder: (_) => buildNotificationTargetPage(
+        entry.target,
+        title: notification.title,
+        currentUsername: widget.currentUsername,
+      ),
     );
   }
 
@@ -377,7 +391,7 @@ class _NotificationPagerList extends StatefulWidget {
     required this.onSelect,
   });
 
-  final List<DiscourseNotification> playlist;
+  final List<_NotificationPlaylistEntry> playlist;
   final int currentIndex;
   final Set<int> locallyRead;
   final ProviderContainer container;
@@ -415,7 +429,7 @@ class _NotificationPagerListState extends State<_NotificationPagerList> {
       padding: const EdgeInsets.symmetric(vertical: 8),
       itemCount: widget.playlist.length,
       itemBuilder: (context, index) {
-        var notification = widget.playlist[index];
+        var notification = widget.playlist[index].notification;
         // 播放列表是快照,已读状态用本地覆盖修正未读圆点
         if (!notification.read &&
             widget.locallyRead.contains(notification.id)) {

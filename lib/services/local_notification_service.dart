@@ -1,15 +1,16 @@
-import 'package:common_ui/common_ui.dart';
 import 'dart:io';
 
 import 'package:material_ui/material_ui.dart';
+import 'package:flutter/scheduler.dart' show SchedulerBinding, SchedulerPhase;
 import 'package:flutter/services.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../l10n/s.dart';
-import '../pages/chat/channel/chat_channel_page.dart';
-import '../pages/topic_detail_page/topic_detail_page.dart';
+import '../models/user.dart';
 import '../utils/notification_navigation.dart';
+import '../utils/notification_target.dart';
 import 'notification_avatar_loader.dart';
+import 'toast_service.dart';
 
 /// 全局 NavigatorKey，用于通知点击时导航
 final GlobalKey<NavigatorState> navigatorKey = GlobalKey<NavigatorState>();
@@ -62,6 +63,13 @@ class LocalNotificationService {
   bool _initialized = false;
   bool _permissionGranted = false;
   Future<void>? _platformInit, _appInit;
+  /// 登录会话是否已就绪（由 MainPage 在根导航/登录态变化时通知）。
+  bool _sessionResolved = false;
+  User? _sessionUser;
+  /// 冷启动点击先于导航/会话就绪时暂存的唯一落点。
+  NotificationTarget? _pendingTarget;
+  /// 已排队的帧末消费重试，避免 build 阶段 push 与重复排队。
+  bool _consumeRetryScheduled = false;
   final pluginTap = ValueNotifier<int?>(null);
 
   /// 初始化通知服务
@@ -104,17 +112,16 @@ class LocalNotificationService {
   }
 
   Future<void> _initializeApp() async {
-      await _requestPermission();
-      final launch = await _plugin.getNotificationAppLaunchDetails();
-      if (launch?.didNotificationLaunchApp == true && launch?.notificationResponse?.payload?.startsWith('plugin:') == true) {
-        _onNotificationTapped(launch!.notificationResponse!);
-      }
+    await _requestPermission();
+    final launch = await _plugin.getNotificationAppLaunchDetails();
+    final response = launch?.notificationResponse;
+    if (launch?.didNotificationLaunchApp == true && response != null) {
+      _onNotificationTapped(response);
+    }
   }
 
   /// 通知点击回调
   void _onNotificationTapped(NotificationResponse response) {
-    debugPrint('[LocalNotification] 通知被点击: payload=${response.payload}');
-
     final payload = response.payload;
     if (payload == null || payload.isEmpty) return;
     if (payload.startsWith('plugin:')) {
@@ -122,49 +129,93 @@ class LocalNotificationService {
       return;
     }
 
-    // payload 格式: "topic:{topicId}[:{postNumber}]" 或
-    // "message:{topicId}[:{postNumber}]"(私信,走私信平行视界栈)或
-    // "chat:{channelId}"(聊天,直达聊天窗)。
-    if (payload.startsWith('chat:')) {
-      final channelId = int.tryParse(payload.substring(5));
-      if (channelId == null) return;
-      final chatPage = ChatChannelPage(channelId: channelId);
-      final chatContext = navigatorKey.currentContext;
-      if (chatContext != null && chatContext.mounted) {
-        openNotificationPage(chatContext, chatPage);
-        return;
+    final target = parseNotificationPayload(payload);
+    if (target == null) {
+      final context = navigatorKey.currentContext;
+      if (context != null && context.mounted) {
+        ToastService.showInfo(context.l10n.common_loadFailed);
       }
-      navigatorKey.currentState?.push(
-        InteractionPageRoute(builder: (_) => chatPage),
-      );
       return;
     }
-    final isMessage = payload.startsWith('message:');
-    if (!isMessage && !payload.startsWith('topic:')) return;
-    final parts = payload.substring(isMessage ? 8 : 6).split(':');
-    final topicId = int.tryParse(parts[0]);
-    final postNumber = parts.length > 1 ? int.tryParse(parts[1]) : null;
-    if (topicId == null) return;
 
-    debugPrint(
-      '[LocalNotification] 跳转到${isMessage ? "私信" : "话题"}: $topicId, 帖子: $postNumber',
-    );
+    // 冷启动时点击先于根导航/登录会话就绪：只暂存这一条落点，等
+    // [onSessionReady] 就绪后消费一次；已就绪（应用内点击）则立即打开。
+    _pendingTarget = target;
+    _consumePendingTarget();
+  }
 
-    // 与应用内通知落点一致:大屏页面弹窗、窄屏全屏路由(私信/话题
-    // 同一入口,不再写工作区栈/切 tab)。拿不到 context(冷启动时通知
-    // 先于根 widget 树就绪)退化为直接 push。
-    final page = TopicDetailPage(
-      topicId: topicId,
-      scrollToPostNumber: postNumber,
-    );
+  /// 根导航与登录会话就绪后由 MainPage 调用；注销时丢弃暂存，避免跨用户消费。
+  void onSessionReady(User? user) {
+    _sessionResolved = true;
+    _sessionUser = user;
+    if (user == null) {
+      _pendingTarget = null;
+      return;
+    }
+    _consumePendingTarget();
+  }
+
+  /// 只在根导航就绪时打开暂存落点并清空，保证冷启动点击只消费一次。
+  void _consumePendingTarget() {
+    final target = _pendingTarget;
+    if (target == null || !_sessionResolved) return;
+    final user = _sessionUser;
+    if (user == null) {
+      _pendingTarget = null;
+      return;
+    }
     final context = navigatorKey.currentContext;
-    if (context != null && context.mounted) {
-      openNotificationPage(context, page);
+    // build/layout 阶段不能 push；根导航尚未挂载时等帧末重试。
+    if (context == null ||
+        !context.mounted ||
+        SchedulerBinding.instance.schedulerPhase ==
+            SchedulerPhase.persistentCallbacks) {
+      _schedulePendingConsume();
       return;
     }
-    navigatorKey.currentState?.push(
-      InteractionPageRoute(builder: (_) => page),
+    _pendingTarget = null;
+    if (!_canOpenTarget(target, user)) return;
+    final page = buildNotificationTargetPage(
+      target,
+      title: context.l10n.common_notification,
+      currentUsername: user.username,
     );
+    openNotificationPage(context, page);
+  }
+
+  /// 每帧至多排一次重试；落点被消费或明确登出后自然停止。
+  void _schedulePendingConsume() {
+    if (_consumeRetryScheduled) return;
+    _consumeRetryScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _consumeRetryScheduled = false;
+      _consumePendingTarget();
+    });
+  }
+
+  /// 冷启动落点的最小客户端校验：管理页仅全站 staff，个人消息页仅本人；
+  /// `/review/<id>` 的分区审核资格不是全站 staff，和 app 内通知一样交给
+  /// 服务端按固定同站路径授权，这里只校验已登录与路径形态。
+  bool _canOpenTarget(NotificationTarget target, User user) {
+    if (target is! NotificationWebTarget) return true;
+    final segments = target.path
+        .split('/')
+        .where((segment) => segment.isNotEmpty)
+        .toList();
+    if (segments.isEmpty) return false;
+    if (segments.first == 'admin') {
+      return user.isStaff;
+    }
+    if (segments.first == 'review') {
+      return segments.length == 2 && (int.tryParse(segments[1]) ?? 0) > 0;
+    }
+    if (segments.first == 'u' &&
+        segments.length >= 3 &&
+        segments[2] == 'messages') {
+      final owner = Uri.decodeComponent(segments[1]);
+      return owner.toLowerCase() == user.username.toLowerCase();
+    }
+    return true;
   }
 
   /// 请求通知权限
@@ -259,6 +310,9 @@ class LocalNotificationService {
     bool isPrivateMessage = false,
     int? chatChannelId,
     NotificationConversation? conversation,
+    /// 调用方已用 [buildNotificationPayload] 算好的安全 payload；不传时
+    /// 仍按旧的 topic/message/chat 规则生成，保持旧调用行为。
+    String? payload,
   }) async {
     if (!_initialized) {
       await initialize();
@@ -287,25 +341,22 @@ class LocalNotificationService {
 
     final notificationId = id ?? DateTime.now().millisecondsSinceEpoch.remainder(100000);
     
-    // 构建 payload 用于点击回调:私信用 message: 前缀,走私信自己的
-    // 平行视界栈,不能跟普通话题共用 topic: 前缀(否则左栏会显示信息流)。
-    // chat 通知用 chat: 前缀直达聊天窗。
-    String? payload;
-    if (chatChannelId != null) {
-      payload = 'chat:$chatChannelId';
-    } else if (topicId != null) {
-      final prefix = isPrivateMessage ? 'message' : 'topic';
-      payload = postNumber != null
-          ? '$prefix:$topicId:$postNumber'
-          : '$prefix:$topicId';
-    }
+    // 构建 payload 用于点击回调:旧的话题/私信/聊天格式保持不变；
+    // 新通知类型由调用方传入只含最小安全类型与必要标识的 payload。
+    final resolvedPayload =
+        payload ??
+        buildNotificationPayload(
+          topicId: topicId,
+          postNumber: postNumber,
+          isPrivateMessage: isPrivateMessage,
+          chatChannelId: chatChannelId,
+        );
     
     try {
-      await _plugin.show(id: notificationId, title: title, body: body, notificationDetails: details, payload: payload);
+      await _plugin.show(id: notificationId, title: title, body: body, notificationDetails: details, payload: resolvedPayload);
     } finally {
       if (asConversation) await _removeConversationShortcut(conversation.id);
     }
-    debugPrint('[LocalNotification] 已发送: $title, payload=$payload');
   }
 
   /// 发布会话快捷方式(Android 11+),成功才能以会话通知呈现。
@@ -502,5 +553,18 @@ class LocalNotificationService {
   /// 取消指定通知
   Future<void> cancelNotification(int id) async {
     await _plugin.cancel(id: id);
+  }
+
+  /// 仅测试用：清掉初始化缓存与暂存状态，让每个用例独立初始化。
+  void resetForTest() {
+    _initialized = false;
+    _permissionGranted = false;
+    _platformInit = null;
+    _appInit = null;
+    _sessionResolved = false;
+    _sessionUser = null;
+    _pendingTarget = null;
+    _consumeRetryScheduled = false;
+    pluginTap.value = null;
   }
 }

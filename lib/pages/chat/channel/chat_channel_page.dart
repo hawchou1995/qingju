@@ -158,6 +158,9 @@ class _ChatChannelPageState extends ConsumerState<ChatChannelPage>
   /// pin/unpin 广播增量维护);多条时横幅点击轮换
   List<ChatMessage> _pins = const [];
   int _pinCursor = 0;
+  /// 上一次 [_syncPinsFromMessages] 扫描确认无增删(仅纯重复通知可跳过);
+  /// `_pins` 重载(服务端拉取)或发生增删后清除,下次通知照常同步
+  bool _pinsSyncedClean = false;
 
   /// 已展开的删除消息 id(官方口径:连续删除段折叠成一行,点击整段展开)
   final Set<int> _expandedDeletedIds = {};
@@ -340,6 +343,7 @@ class _ChatChannelPageState extends ConsumerState<ChatChannelPage>
       setState(() {
         _pins = pins;
         _pinCursor = 0;
+        _pinsSyncedClean = false;
       });
       // 打开频道即视为看过置顶(顶栏徽记语义,静默失败无害)
       if (pins.isNotEmpty) {
@@ -371,6 +375,7 @@ class _ChatChannelPageState extends ConsumerState<ChatChannelPage>
         pins[index] = m;
       }
     }
+    _pinsSyncedClean = !changed;
     if (changed && mounted) {
       setState(() {
         _pins = pins;
@@ -1120,7 +1125,13 @@ class _ChatChannelPageState extends ConsumerState<ChatChannelPage>
         unawaited(_settleOnMessage(target));
       }
       _scheduleMarkRead();
-      if (widget.threadId == null) _syncPinsFromMessages(state.messages);
+      // 纯重复通知(loading 标志翻转、messages 同一列表实例)且上次扫描
+      // 无增删、`_pins` 未重载时跳过 O(N×P) 扫描;已读与锚点不受影响
+      if (widget.threadId == null &&
+          !(_pinsSyncedClean &&
+              identical(prev?.value?.messages, state.messages))) {
+        _syncPinsFromMessages(state.messages);
+      }
     });
 
     // provider 已有数据时上面的 listen 不会 fire(它只在状态变化时回调),
