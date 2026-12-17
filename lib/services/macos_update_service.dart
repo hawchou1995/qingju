@@ -2,11 +2,11 @@ import 'package:flutter/services.dart';
 
 import 'update_service.dart';
 
-/// Flutter 保留现有更新入口，Sparkle 接管 macOS 下载、安装和重启。
+/// 青橘不发布 Sparkle appcast；macOS 原生层明确拒绝应用内更新，由调用方回退到青橘 Release 页面。
 class MacOSUpdateService {
   static const _channel = MethodChannel('com.fluxdo/macos_update');
 
-  /// 启动提醒遵循 Sparkle 的“跳过此版本”，手动检查仍可安装该版本。
+  /// 保留原生“跳过此版本”查询；青橘没有 Sparkle 更新界面，始终返回未跳过。
   static Future<bool> isVersionSkipped(String version) async {
     try {
       return await _channel.invokeMethod<bool>('isVersionSkipped', version) ??

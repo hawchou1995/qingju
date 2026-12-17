@@ -183,9 +183,9 @@ jobs:
           - platform: android
             os: ubuntu-24.04
           - platform: ios
-            os: macos-26
+            os: macos-26-intel
           - platform: macos
-            os: macos-26
+            os: macos-26-intel
           - platform: windows
             os: windows-2022
     runs-on: ${{ matrix.os }}
@@ -196,6 +196,23 @@ jobs:
       - uses: actions/checkout@v4
         with:
           submodules: recursive
+      # Apple 作业在标准 Intel 镜像 macos-26-intel（x86_64）上交叉构建 arm64 产物。
+      - name: 校验 Apple 宿主架构
+        if: matrix.platform == 'ios' || matrix.platform == 'macos'
+        run: |
+          set -euo pipefail
+          host_arch="$(uname -m)"
+          echo "host arch=${host_arch} RUNNER_ARCH=${RUNNER_ARCH:-}"
+          if [ "${host_arch}" != "x86_64" ]; then
+            echo "::error::期望标准 Intel x86_64 宿主 macos-26-intel，实际 ${host_arch}"
+            exit 1
+          fi
+          if [ "${RUNNER_ARCH:-}" != "X64" ]; then
+            echo "::error::RUNNER_ARCH 应为 X64，实际 ${RUNNER_ARCH:-}"
+            exit 1
+          fi
+          git submodule status
+          sw_vers
       # ubuntu-latest 可用空间仅 ~14GB，Flutter + NDK + Rust 缓存 + Gradle 产物会写满磁盘。
       - name: Free disk space
         if: matrix.platform == 'android'
@@ -223,10 +240,31 @@ jobs:
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             "C:\ProgramData\chocolatey\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
           }
+      # 显式指定 x64：Apple 作业在 Intel 宿主交叉构建，Flutter SDK 宿主工具（dart/gen_snapshot）
+      # 必须能在 x86_64 上运行；Android/Windows 宿主同为 x64，不受影响。
       - uses: subosito/flutter-action@v2
         with:
           flutter-version: ${{ env.FLUTTER_VERSION }}
+          architecture: x64
           cache: true
+      - name: 校验 Flutter SDK 宿主工具架构
+        if: matrix.platform == 'ios' || matrix.platform == 'macos'
+        run: |
+          set -euo pipefail
+          flutter --version
+          flutter_root="${FLUTTER_ROOT:-}"
+          if [ -z "${flutter_root}" ]; then
+            flutter_root="$(cd "$(dirname "$(command -v flutter)")/.." && pwd)"
+          fi
+          echo "FLUTTER_ROOT=${flutter_root}"
+          dart_bin="${flutter_root}/bin/cache/dart-sdk/bin/dart"
+          test -x "${dart_bin}"
+          dart_archs="$(lipo -archs "${dart_bin}")"
+          echo "dart host tool archs=${dart_archs}"
+          case " ${dart_archs} " in
+            *" x86_64 "*) ;;
+            *) echo "::error::Flutter SDK 宿主工具不是 x86_64，无法在 Intel 宿主运行：${dart_archs}"; exit 1 ;;
+          esac
       # 先应用第三方 pub 包本地补丁，再解析依赖；flutterw 导入的 CLI 界面依赖 dart_console。
       - name: Install Flutter dependencies
         run: |
@@ -235,10 +273,20 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
+      - name: 校验 Rust 宿主工具链
+        if: matrix.platform == 'ios' || matrix.platform == 'macos'
+        run: |
+          set -euo pipefail
+          rustc -vV
+          host="$(rustc -vV | sed -n 's/^host: //p')"
+          if [ "${host}" != "x86_64-apple-darwin" ]; then
+            echo "::error::Rust 宿主工具链 ${host} 与 Intel 宿主不匹配"
+            exit 1
+          fi
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: core
-          key: qingju-release-${{ matrix.platform }}
+          key: qingju-release-${{ matrix.platform }}-${{ runner.arch }}
       - name: Android Java
         if: matrix.platform == 'android'
         uses: actions/setup-java@v4
@@ -286,8 +334,8 @@ jobs:
       - name: Windows NASM
         if: matrix.platform == 'windows'
         uses: ilammy/setup-nasm@v1
-      # Apple jobs 使用标准 macos-26（arm64）镜像：旧的 macos-15 镜像默认 Xcode 16.4
-      # （MacOSX15.5 / iOS 18.5 SDK）缺少插件所需的新 API：
+      # Apple jobs 使用标准 macos-26-intel（x86_64）镜像交叉构建 arm64 产物（原 macos-26 arm64 容量不足）；
+      # 旧的 macos-15 镜像默认 Xcode 16.4（MacOSX15.5 / iOS 18.5 SDK）缺少插件所需的新 API：
       # - video_player_avfoundation 2.12.4：AVAsyncProperty.load(_:isolation:)
       # - workmanager_apple 0.9.11：BGContinuedProcessingTask（iOS 26 SDK）
       # 故显式选取镜像已安装的 Xcode 26.x；候选按新到旧固定枚举，全部缺失时明确报错。
@@ -329,7 +377,13 @@ jobs:
         run: bash scripts/ci/macos/setup_package_auth.sh
       - name: Apple Rust
         if: matrix.platform == 'ios' || matrix.platform == 'macos'
-        run: rustup target add aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios aarch64-apple-darwin x86_64-apple-darwin
+        run: |
+          set -euo pipefail
+          rustup target add aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios aarch64-apple-darwin x86_64-apple-darwin
+          for target in aarch64-apple-darwin aarch64-apple-ios aarch64-apple-ios-sim; do
+            rustup target list --installed | grep -qx "${target}" || { echo "::error::缺少 Rust target ${target}"; exit 1; }
+          done
+          rustup target list --installed
       - name: Prepare
         run: dart tool/project_prep.dart app
       - name: Build Android ARM64 debug signed
@@ -353,22 +407,88 @@ jobs:
           mkdir -p dist
           unzip -l build/app/outputs/flutter-apk/app-debug.apk | grep -q "lib/arm64-v8a/libfluxdo_core.so"
           cp build/app/outputs/flutter-apk/app-debug.apk dist/qingju-android-arm64-debug.apk
-      - name: Package iOS
+      - name: 校验架构并打包 iOS
         if: matrix.platform == 'ios'
         run: |
+          set -euo pipefail
+          require_arch() {
+            # $1=文件 $2=arm64-only（禁止任何非 arm64 架构）或 arm64-required（仅要求含 arm64）
+            local path="$1" mode="$2" archs
+            if [ ! -f "${path}" ]; then
+              echo "::error::缺少产物: ${path}"
+              exit 1
+            fi
+            archs="$(lipo -archs "${path}")"
+            echo "  ${path}: ${archs}"
+            case " ${archs} " in
+              *" arm64 "*) ;;
+              *) echo "::error::${path} 缺少 arm64 架构（实际：${archs}）"; exit 1 ;;
+            esac
+            if [ "${mode}" = "arm64-only" ]; then
+              case " ${archs} " in
+                *" x86_64 "*|*" i386 "*|*" armv7 "*|*" armv7s "*|*" arm64e "*)
+                  echo "::error::${path} 含非 arm64 架构（实际：${archs}）"; exit 1 ;;
+              esac
+            fi
+          }
+          app="build/ios/iphoneos/Runner.app"
+          test -d "${app}"
+          require_arch "${app}/Runner" arm64-only
+          require_arch ios/rust_libs/device/libfluxdo_core.a arm64-only
+          while IFS= read -r f; do
+            case "$(file -b "${f}")" in
+              Mach-O*) require_arch "${f}" arm64-only ;;
+            esac
+          done <<< "$(find "${app}" -type f)"
           mkdir -p dist/Payload
-          cp -R build/ios/iphoneos/Runner.app dist/Payload/
-          cd dist
-          zip -qr qingju-ios-arm64-unsigned.ipa Payload
-          rm -rf Payload
-      - name: Package macOS
+          cp -R "${app}" dist/Payload/
+          ( cd dist && zip -qr qingju-ios-arm64-unsigned.ipa Payload )
+          rm -rf dist/Payload
+      - name: 校验架构、签名并打包 macOS
         if: matrix.platform == 'macos'
         run: |
+          set -euo pipefail
+          require_arch() {
+            # $1=文件 $2=arm64-only（禁止任何非 arm64 架构）或 arm64-required（仅要求含 arm64）
+            local path="$1" mode="$2" archs
+            if [ ! -f "${path}" ]; then
+              echo "::error::缺少产物: ${path}"
+              exit 1
+            fi
+            archs="$(lipo -archs "${path}")"
+            echo "  ${path}: ${archs}"
+            case " ${archs} " in
+              *" arm64 "*) ;;
+              *) echo "::error::${path} 缺少 arm64 架构（实际：${archs}）"; exit 1 ;;
+            esac
+            if [ "${mode}" = "arm64-only" ]; then
+              case " ${archs} " in
+                *" x86_64 "*|*" i386 "*|*" armv7 "*|*" armv7s "*|*" arm64e "*)
+                  echo "::error::${path} 含非 arm64 架构（实际：${archs}）"; exit 1 ;;
+              esac
+            fi
+          }
           mkdir -p dist
           app=$(find build/macos/Build/Products/Release -maxdepth 1 -name '*.app' -print -quit)
           test -n "$app"
-          test -f "$app/Contents/Frameworks/libfluxdo_core.dylib"
+          main_exec="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Contents/Info.plist")"
+          echo "app=${app} executable=${main_exec}"
+          # 本次交叉编译产物必须为纯 arm64，杜绝把 x64 产物冒充 arm64。
+          require_arch "$app/Contents/MacOS/${main_exec}" arm64-only
+          require_arch "$app/Contents/Frameworks/libfluxdo_core.dylib" arm64-only
+          require_arch "$app/Contents/Frameworks/App.framework/App" arm64-only
+          # SDK 预置 FlutterMacOS.framework 与 quickjs_engine 随源码补丁附带的预编译通用 dylib
+          # （x86_64+arm64）可能带 x86_64 切片：只要求含 arm64 并打印实际架构，主程序为纯 arm64。
+          require_arch "$app/Contents/Frameworks/FlutterMacOS.framework/FlutterMacOS" arm64-required
+          require_arch "$app/Contents/Frameworks/libquickjs_c_bridge_plugin.dylib" arm64-required
+          while IFS= read -r f; do
+            case "$(file -b "${f}")" in
+              Mach-O*) require_arch "${f}" arm64-required ;;
+            esac
+          done <<< "$(find "$app" -type f)"
           codesign --verify --deep --strict "$app"
+          codesign -dv --verbose=2 "$app" 2>&1 | tee "${RUNNER_TEMP}/qingju-macos-codesign.txt" || true
+          grep -q 'Signature=adhoc' "${RUNNER_TEMP}/qingju-macos-codesign.txt" || { echo "::error::macOS 产物不是 adhoc 签名"; exit 1; }
           ditto -c -k --sequesterRsrc --keepParent "$app" dist/qingju-macos-arm64-adhoc.zip
       - name: Package Windows
         if: matrix.platform == 'windows'

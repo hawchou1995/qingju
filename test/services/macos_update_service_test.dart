@@ -1,5 +1,8 @@
+import 'dart:io';
+
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:fluxdo/config/site_identity.dart';
 import 'package:fluxdo/services/macos_update_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -54,5 +57,42 @@ void main() {
 
   test('missing native bridge keeps startup reminders available', () async {
     expect(await MacOSUpdateService.isVersionSkipped('2.0.0'), isFalse);
+  });
+
+  group('macOS 更新渠道守卫', () {
+    test('不冒用上游 FluxDO appcast Feed 或 Sparkle 安装流程', () {
+      final plist = File('macos/Runner/Info.plist').readAsStringSync();
+      expect(plist, isNot(contains('SUFeedURL')));
+      expect(plist, isNot(contains('/fluxdo/releases')));
+      // 不得以关闭签名验证作为规避。
+      expect(plist, contains('<key>SUVerifyUpdateBeforeExtraction</key>'));
+      expect(plist, contains('<key>SURequireSignedFeed</key>'));
+
+      final handler =
+          File('macos/Runner/MacOSUpdateHandler.swift').readAsStringSync();
+      expect(handler, isNot(contains('releases/download')));
+      expect(handler, isNot(contains('/fluxdo/releases')));
+      expect(handler, isNot(contains('SPUStandardUpdaterController')));
+      expect(handler, isNot(contains('feedURLString')));
+    });
+
+    test('原生不支持应用内更新时回退到青橘 Release 页面', () {
+      final helper =
+          File('lib/services/update_checker_helper.dart').readAsStringSync();
+      final start = helper.indexOf('else if (Platform.isMacOS)');
+      expect(start, greaterThanOrEqualTo(0));
+      final end = helper.indexOf('} else {', start);
+      expect(end, greaterThan(start));
+      final macosBranch = helper.substring(start, end);
+      expect(
+        macosBranch,
+        contains('MacOSUpdateService.checkForUpdates(updateInfo.remoteVersion)'),
+      );
+      expect(macosBranch, contains('_openInBrowser(updateInfo.releaseUrl)'));
+
+      final updateService =
+          File('lib/services/update_service.dart').readAsStringSync();
+      expect(updateService, contains("'${SiteIdentity.repository}'"));
+    });
   });
 }

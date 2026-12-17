@@ -22,7 +22,7 @@
 
 ## Release 发布
 
-`.github/workflows/qingju-release.yml` 使用 `qingju-v<版本>` 标签（或手动 dispatch）构建五平台并发布 GitHub Release（默认正式版，可用 `prerelease=true` 发预发布）；上游 `build.yaml` 只监听 `v*`，两者互不触发。
+`.github/workflows/qingju-release.yml` 的 `qingju-v<版本>` 标签 push 只构建并上传 artifacts，不创建 Release、不打标签；只有手动 `workflow_dispatch` 且显式选择 `mode=publish` 才运行发布作业，其中 `prerelease` 输入默认 `true`（预发布），正式发布须显式 `prerelease=false`（或验收 build-only 产物后单独 `gh release create`）。Apple 作业在标准 `macos-26-intel` 镜像交叉构建 arm64 产物并校验架构。上游 `build.yaml` 只监听 `v*`，两者互不触发。
 
 发布记录、历史版本与安装包以 Releases 页为准：<https://github.com/hawchou1995/qingju/releases>。本仓库对应版本为 `0.2.36`；发布完成前不在此处预填标签或运行结果。资产与校验见 [青橘五平台构建产物](qingju-artifacts.md)。
 

@@ -40,7 +40,7 @@ class UpdateCheckerHelper {
 
   /// 处理用户点击"立即更新"后的下载/跳转逻辑
   ///
-  /// Android / Windows 安装版及 macOS 使用应用内更新。
+  /// Android / Windows 安装版使用应用内更新；macOS 不支持应用内安装，回退到青橘 Release 页面。
   static Future<void> handleUpdate(
     BuildContext context,
     UpdateInfo updateInfo,
