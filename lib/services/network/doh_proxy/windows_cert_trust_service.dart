@@ -3,10 +3,8 @@ import 'dart:io';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
-import 'package:flutter/services.dart' show rootBundle;
 import 'package:path_provider/path_provider.dart';
 
-import 'cert_preference_service.dart';
 import 'per_device_cert_service.dart';
 
 /// Windows CA 证书信任服务
@@ -22,23 +20,20 @@ class WindowsCertTrustService {
   WindowsCertTrustService._();
   static final WindowsCertTrustService instance = WindowsCertTrustService._();
 
-  /// 当前生效的 CA PEM(per-device 开启时用设备证书,否则用内置 CA)
-  Future<String?> _activeCaPem() async {
-    if (await CertPreferenceService.usePerDevice()) {
-      final certService = PerDeviceCertService.instance;
-      if (certService.isLoaded || await certService.ensureCaCert()) {
-        return certService.certPem;
-      }
-      return null;
-    }
+  /// 当前生效的 CA PEM（仅使用本机生成的设备证书）
+  Future<String?> _activeCaPem({PerDeviceCertService? certService}) async {
+    final service = certService ?? PerDeviceCertService.instance;
     try {
-      final data = await rootBundle.load('assets/certs/proxy_ca.pem');
-      return utf8.decode(data.buffer.asUint8List());
+      if (await service.ensureCaCert()) return service.certPem;
     } catch (e) {
-      debugPrint('[WinCertTrust] 内置 CA 读取失败: $e');
-      return null;
+      debugPrint('[WinCertTrust] 设备 CA 不可用: $e');
     }
+    return null;
   }
+
+  @visibleForTesting
+  Future<String?> activeCaPemForTesting(PerDeviceCertService certService) =>
+      _activeCaPem(certService: certService);
 
   /// 从 PEM 提取 DER 并计算 SHA-1 指纹(certutil 按指纹定位证书)
   String? _thumbprint(String pem) {
@@ -56,9 +51,9 @@ class WindowsCertTrustService {
   }
 
   /// 当前 CA 是否已在用户根信任库中
-  Future<bool> isInstalled() async {
+  Future<bool> isInstalled({PerDeviceCertService? certService}) async {
     if (!Platform.isWindows) return true;
-    final pem = await _activeCaPem();
+    final pem = await _activeCaPem(certService: certService);
     if (pem == null) return false;
     final thumbprint = _thumbprint(pem);
     if (thumbprint == null) return false;
@@ -77,9 +72,9 @@ class WindowsCertTrustService {
   }
 
   /// 安装当前 CA 到用户根信任库(触发 Windows 系统确认对话框)
-  Future<bool> install() async {
+  Future<bool> install({PerDeviceCertService? certService}) async {
     if (!Platform.isWindows) return true;
-    final pem = await _activeCaPem();
+    final pem = await _activeCaPem(certService: certService);
     if (pem == null) return false;
     File? tempFile;
     try {

@@ -181,8 +181,6 @@ jobs:
         run: |
           dart tool/flutterw.dart build apk --release --target-platform ${{ matrix.flutter-target }} --split-debug-info=build/symbols
           unzip -l build/app/outputs/flutter-apk/app-release.apk | grep "lib/${{ matrix.arch }}/libfluxdo_core.so"
-          cmp -s core/net_core/certs/ca.der android/app/src/main/res/raw/proxy_ca.der
-          cmp -s core/net_core/certs/ca.crt assets/certs/proxy_ca.pem
           mkdir -p dist
           mv build/app/outputs/flutter-apk/app-release.apk dist/fluxdo-${{ matrix.arch }}.apk
 

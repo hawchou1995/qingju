@@ -286,7 +286,6 @@ flutter:
     - path: assets/logo_modern_light.svg
       transformers: *svgToSi
     - assets/images/
-    - assets/certs/
     - assets/polyfill/
     - assets/cook/
     - assets/themes/

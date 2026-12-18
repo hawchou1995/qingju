@@ -4,7 +4,13 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fluxdo/services/network/doh_proxy/per_device_cert_service.dart';
+import 'package:fluxdo/services/network/core/net_core_service.dart';
+import 'package:fluxdo/services/network/doh/network_settings_service.dart';
+import 'package:fluxdo/services/network/doh_proxy/proxy_certificate.dart';
+import 'package:fluxdo/services/network/doh_proxy/windows_cert_trust_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+
+class _FakeNetCoreService extends Fake implements NetCoreService {}
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -91,5 +97,51 @@ void main() {
     expect(await store.ensureCaCert(), true);
     expect(store.certPem, 'cert-2');
     expect(store.keyPem, 'key-2');
+  });
+
+  test('设备 CA 目录异常时初始化与就绪检查安全降级，不返回过期缓存', () async {
+    var fail = false;
+    final store = PerDeviceCertService.forTesting(
+      certsDirectory: () async {
+        if (fail) throw FileSystemException('CA 目录不可用');
+        return directory;
+      },
+      generateCa: () {
+        generated++;
+        return (certPem: 'cert-$generated', keyPem: 'key-$generated');
+      },
+    );
+
+    expect(await store.ensureCaCert(), isTrue);
+    final cachedCert = store.certPem;
+    expect(cachedCert, isNotNull);
+
+    fail = true;
+    await expectLater(
+      ProxyCertificate.reinitialize(certService: store),
+      completes,
+    );
+    expect(
+      await ProxyCertificate.getCertificatePem(certService: store),
+      isNull,
+    );
+    expect(
+      await WindowsCertTrustService.instance.activeCaPemForTesting(store),
+      isNull,
+    );
+    if (Platform.isWindows) {
+      expect(
+        await WindowsCertTrustService.instance.isInstalled(certService: store),
+        isFalse,
+      );
+    }
+    final settings = NetworkSettingsService.forTesting(
+      coreService: _FakeNetCoreService(),
+    );
+    expect(await settings.ensurePerDeviceCaReady(certService: store), isFalse);
+
+    // 底层存储异常仍按原语义抛出，调用方负责降级。
+    await expectLater(store.ensureCaCert(), throwsA(isA<FileSystemException>()));
+    expect(store.certPem, cachedCert);
   });
 }

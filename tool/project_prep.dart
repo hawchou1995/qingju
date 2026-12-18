@@ -6,10 +6,6 @@ import 'package_patch.dart';
 // 本脚本可能在 pub get 之前（无 .dart_tool/package_config.json）由 CI 或全新克隆运行，
 // 因此禁止静态 import 任何 `package:*` 依赖（含间接导入 gen_l10n.dart）。
 
-const _certCrtPath = 'core/net_core/certs/ca.crt';
-const _certDerPath = 'core/net_core/certs/ca.der';
-const _assetCertPath = 'assets/certs/proxy_ca.pem';
-const _androidCertPath = 'android/app/src/main/res/raw/proxy_ca.der';
 const _androidKeyPropertiesPath = 'android/key.properties';
 
 Future<void> main(List<String> args) async {
@@ -31,20 +27,15 @@ Future<void> runProjectPrep(
     case 'app':
     case 'bootstrap':
       await _prepareApp(
-        includeCerts: true,
         forceL10n: effectiveForceL10n,
         onGenerateL10n: onGenerateL10n,
       );
       return;
     case 'test':
       await _prepareApp(
-        includeCerts: false,
         forceL10n: effectiveForceL10n,
         onGenerateL10n: onGenerateL10n,
       );
-      return;
-    case 'certs':
-      await _ensureProxyCertResources();
       return;
     case 'doctor':
       await _runDoctor(args.sublist(1), onNativeDoctor: onNativeDoctor);
@@ -62,16 +53,12 @@ Future<void> runProjectPrep(
 }
 
 Future<void> _prepareApp({
-  required bool includeCerts,
   required bool forceL10n,
   Future<void> Function({required bool force})? onGenerateL10n,
 }) async {
   await syncIdeFlutterSdkLink(quiet: true);
   await ensurePubGet();
   await _generateL10n(force: forceL10n, onGenerateL10n: onGenerateL10n);
-  if (includeCerts) {
-    await _ensureProxyCertResources();
-  }
 }
 
 Future<void> _generateL10n({
@@ -91,66 +78,6 @@ Future<void> _generateL10n({
     executable: Platform.resolvedExecutable,
     arguments: ['tool/gen_l10n.dart', if (force) '--force'],
   );
-}
-
-Future<void> _ensureProxyCertResources() async {
-  final certCrt = File(_certCrtPath);
-  final certDer = File(_certDerPath);
-
-  if (!certCrt.existsSync() || !certDer.existsSync()) {
-    stdout.writeln('==> 代理证书缺失，尝试生成...');
-    if (!await _canRun('cargo', const ['--version'])) {
-      stderr.writeln('!! 未找到 cargo，跳过代理证书生成与同步。');
-      return;
-    }
-    await runOrExit(
-      title: '生成代理证书',
-      executable: 'cargo',
-      arguments: const ['run', '--bin', 'gen_ca'],
-      workingDirectory: 'core/net_core',
-    );
-  }
-
-  if (!certCrt.existsSync() || !certDer.existsSync()) {
-    stderr.writeln('!! 代理证书仍不存在，跳过资源同步。');
-    return;
-  }
-
-  final syncedPaths = <String>[];
-
-  if (_syncIfNeeded(certCrt, File(_assetCertPath))) {
-    syncedPaths.add(_assetCertPath);
-  }
-  if (_syncIfNeeded(certDer, File(_androidCertPath))) {
-    syncedPaths.add(_androidCertPath);
-  }
-
-  if (syncedPaths.isEmpty) {
-    stdout.writeln('==> 代理证书资源已是最新状态');
-    return;
-  }
-
-  stdout.writeln('==> 已同步代理证书资源:');
-  for (final path in syncedPaths) {
-    stdout.writeln('   - $path');
-  }
-}
-
-bool _syncIfNeeded(File source, File target) {
-  final targetExists = target.existsSync();
-  final targetIsCurrent =
-      targetExists &&
-      !source.lastModifiedSync().isAfter(target.lastModifiedSync()) &&
-      source.lengthSync() == target.lengthSync();
-
-  if (targetIsCurrent) {
-    return false;
-  }
-
-  target.parent.createSync(recursive: true);
-  source.copySync(target.path);
-  target.setLastModifiedSync(source.lastModifiedSync());
-  return true;
 }
 
 Future<void> _runDoctor(
@@ -182,17 +109,6 @@ Future<void> _runDoctor(
   stdout.writeln(
     l10nResult.exitCode == 0 ? '[OK] l10n 生成状态正常' : '[FAILED] l10n 生成状态异常',
   );
-
-  stdout.writeln('==> 检查代理证书资源状态');
-  final certCrt = File(_certCrtPath);
-  final certDer = File(_certDerPath);
-  final assetCert = File(_assetCertPath);
-  final androidCert = File(_androidCertPath);
-
-  _printFileStatus('core cert PEM', certCrt);
-  _printFileStatus('core cert DER', certDer);
-  _printSyncStatus('asset cert', certCrt, assetCert);
-  _printSyncStatus('android cert', certDer, androidCert);
 
   stdout.writeln('==> 检查 Android 签名状态');
   _printAndroidSigningStatus();
@@ -449,6 +365,5 @@ const _usage = '''
 用法:
   dart tool/project_prep.dart app
   dart tool/project_prep.dart test
-  dart tool/project_prep.dart certs
   dart tool/project_prep.dart doctor [--target-platform=android-arm64,android-arm,android-x64]
 ''';

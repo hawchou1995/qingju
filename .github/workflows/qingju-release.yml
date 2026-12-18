@@ -115,10 +115,6 @@ jobs:
         run: dart tool/project_prep.dart test
       - name: 校验 i18n 生成结果
         run: dart tool/gen_l10n.dart --check
-      - name: 补齐测试资源目录
-        run: |
-          # 单测不创建生产 CA；仅补齐 pubspec 声明的空资源目录（与 network-regression 一致）。
-          mkdir -p assets/certs
       - name: 站点边界、插件注册与统计配置回归
         run: |
           flutter test --no-pub \

@@ -15,7 +15,7 @@ import '../core/net_core_service.dart';
 /// Per-device CA 证书管理服务
 ///
 /// 每台设备生成唯一的 CA 证书，避免所有用户共享同一私钥。
-/// 全平台可用：iOS 强制启用，其他平台通过 CertPreferenceService 可选启用。
+/// 全平台统一启用，每台设备独立生成 CA 证书与私钥。
 /// installProfile() / _buildMobileConfig() 仅 iOS 调用。
 class PerDeviceCertService {
   PerDeviceCertService._();

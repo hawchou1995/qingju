@@ -12,7 +12,6 @@ import '../../../constants.dart';
 import '../../network_logger.dart';
 import '../../log/log_writer.dart';
 import '../core/net_core_service.dart';
-import '../doh_proxy/cert_preference_service.dart';
 import '../doh_proxy/per_device_cert_service.dart';
 import '../doh_proxy/proxy_certificate.dart';
 import '../doh_proxy/windows_cert_trust_service.dart';
@@ -764,21 +763,33 @@ class NetworkSettingsService {
         webViewMitm = false;
       }
 
-      // per-device CA：iOS/macOS 用设备各自的 CA，其他平台可选
+      // 全平台统一使用本机生成的 per-device CA。
       String? caCertPem;
       String? caKeyPem;
       if (webViewMitm && _testEnsureCaReady != null) {
-        if (!await _testEnsureCaReady()) {
+        var ready = false;
+        try {
+          ready = await _testEnsureCaReady();
+        } catch (e) {
+          NetworkLogger.log(
+            '[NetCore] 设备 CA 就绪检查失败: $e',
+            level: 'warning',
+          );
+        }
+        if (!ready) {
           webViewMitm = false;
         }
-      } else if (webViewMitm && await CertPreferenceService.usePerDevice()) {
+      } else if (webViewMitm) {
         final certService = PerDeviceCertService.instance;
-        if (await ensurePerDeviceCaReady(certService: certService)) {
+        final ready = await ensurePerDeviceCaReady(certService: certService);
+        if (ready && certService.certPem != null && certService.keyPem != null) {
           caCertPem = certService.certPem;
           caKeyPem = certService.keyPem;
         } else {
-          // 设备身份不可用时关闭拦截，不能让两个空字段触发内置 CA 兜底。
+          // 设备身份不可用时只关闭 WebView 拦截，普通核心联网照常启动。
           webViewMitm = false;
+          caCertPem = null;
+          caKeyPem = null;
           NetworkLogger.log(
             '[NetCore] 设备 CA 不可用，WebView 不走 MITM',
             level: 'warning',
@@ -886,26 +897,34 @@ class NetworkSettingsService {
 
   /// WebView MITM 的前置条件：Windows 要装好受信任 CA，macOS 要钥匙串信任。
   Future<bool> _webViewMitmCaReady() async {
-    final testEnsureCaReady = _testEnsureCaReady;
-    if (testEnsureCaReady != null) {
-      return testEnsureCaReady();
-    }
-    if (Platform.isWindows &&
-        !await WindowsCertTrustService.instance.isInstalled()) {
+    try {
+      final testEnsureCaReady = _testEnsureCaReady;
+      if (testEnsureCaReady != null) {
+        return await testEnsureCaReady();
+      }
+      if (Platform.isWindows &&
+          !await WindowsCertTrustService.instance.isInstalled()) {
+        NetworkLogger.log(
+          '[NetCore] Windows 缺少受信任 CA，WebView 不走 MITM',
+          level: 'warning',
+        );
+        return false;
+      }
+      if (Platform.isMacOS && !await ProxyCertificate.ensureKeychainTrust()) {
+        NetworkLogger.log(
+          '[NetCore] macOS CA 未被钥匙串信任，WebView 不走 MITM',
+          level: 'warning',
+        );
+        return false;
+      }
+      return true;
+    } catch (e) {
       NetworkLogger.log(
-        '[NetCore] Windows 缺少受信任 CA，WebView 不走 MITM',
+        '[NetCore] 设备 CA 就绪检查失败: $e',
         level: 'warning',
       );
       return false;
     }
-    if (Platform.isMacOS && !await ProxyCertificate.ensureKeychainTrust()) {
-      NetworkLogger.log(
-        '[NetCore] macOS CA 未被钥匙串信任，WebView 不走 MITM',
-        level: 'warning',
-      );
-      return false;
-    }
-    return true;
   }
 
   /// Windows 的系统代理：注册表里读到的地址直接作为核心的上游。
@@ -927,9 +946,16 @@ class NetworkSettingsService {
   /// 不绕过队列读取 `isLoaded`，避免紧随 `reset()` 之后读到已清空的 PEM，
   /// 由队列在后台控制 Isolate 异步生成并原子发布，杜绝双写者竞态导致内存与磁盘 CA 分裂。
   @visibleForTesting
-  Future<bool> ensurePerDeviceCaReady({PerDeviceCertService? certService}) {
+  Future<bool> ensurePerDeviceCaReady({
+    PerDeviceCertService? certService,
+  }) async {
     final service = certService ?? PerDeviceCertService.instance;
-    return service.ensureCaCert();
+    try {
+      return await service.ensureCaCert();
+    } catch (e) {
+      NetworkLogger.log('[NetCore] 设备 CA 不可用: $e', level: 'warning');
+      return false;
+    }
   }
 
   /// 指纹模板缓存文件：冷启动即可按模板出站，不必等 WebView 再经过一次。

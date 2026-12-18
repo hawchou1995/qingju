@@ -5,6 +5,7 @@ import 'dart:io';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:fluxdo/services/network/doh_proxy/cert_preference_service.dart';
 import 'package:fluxdo/services/network/doh_proxy/proxy_certificate.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -17,6 +18,11 @@ void main() {
     HttpOverrides.global = null;
     addTearDown(() => HttpOverrides.global = previousOverrides);
     SharedPreferences.setMockInitialValues({'cert_use_per_device': false});
+    expect(
+      await CertPreferenceService.usePerDevice(),
+      isTrue,
+      reason: '旧共享偏好 false 也不得回退共享 CA',
+    );
     final directory = await Directory.systemTemp.createTemp('fluxdo-trust-scope-');
     HttpServer? server;
     addTearDown(() async {

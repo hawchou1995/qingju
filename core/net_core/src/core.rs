@@ -37,7 +37,6 @@ impl Core {
         }
         let ca = match (&self.config.ca_cert_pem, &self.config.ca_key_pem) {
             (Some(cert), Some(_)) => cert.as_str(),
-            (None, None) => crate::cert::embedded_ca_pem(),
             _ => return false,
         };
         crate::cert::verify_webview_leaf(ca, der, host)
@@ -117,14 +116,17 @@ impl Core {
         );
         let dns = connector.dns().cloned();
 
-        // WebView 经本地监听做 MITM 时才需要镜像出口；直连模式只保留采样端点
+        // WebView 经本地监听做 MITM 时才需要镜像出口；直连模式只保留采样端点。
+        // 开启拦截时必须提供本机生成的 CA 身份；缺失或只给一半一律 fail closed，
+        // 不回落任何共享证书，也不影响关闭拦截时的普通核心联网。
         let mirror = if config.webview_mitm {
             let (cert_pem, key_pem) = match (&config.ca_cert_pem, &config.ca_key_pem) {
                 (Some(cert), Some(key)) => (cert.as_str(), key.as_str()),
-                (None, None) => (cert::embedded_ca_pem(), cert::embedded_ca_key_pem()),
-                _ => return Err(crate::error::NetError::Certificate(
-                    "Custom CA certificate and key must be provided together".into(),
-                )),
+                _ => {
+                    return Err(crate::error::NetError::Certificate(
+                        "WebView MITM requires a complete per-device CA certificate and key".into(),
+                    ));
+                }
             };
             info!("WebView MITM uses browser fingerprint mirror egress");
             Some(Arc::new(MirrorRelay::new(

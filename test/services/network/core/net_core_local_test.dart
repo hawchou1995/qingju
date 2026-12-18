@@ -435,9 +435,19 @@ void main() {
     }
   }, skip: skip);
   test('无效 TLS 证书被拒绝，失败后核心仍可请求', () async {
+    final generated = NetCoreService.instance.generateCa();
+    expect(generated, isNotNull, reason: '本地核心应能生成测试用 CA');
+    final certDirectory = await Directory.systemTemp.createTemp(
+      'fluxdo-invalid-tls-',
+    );
+    addTearDown(() => certDirectory.delete(recursive: true));
+    final certFile = File('${certDirectory.path}/ca.crt');
+    final keyFile = File('${certDirectory.path}/ca.key');
+    await certFile.writeAsString(generated!.certPem);
+    await keyFile.writeAsString(generated.keyPem);
     final context = SecurityContext()
-      ..useCertificateChain('core/net_core/certs/ca.crt')
-      ..usePrivateKey('core/net_core/certs/ca.key');
+      ..useCertificateChain(certFile.path)
+      ..usePrivateKey(keyFile.path);
     final secure = await HttpServer.bindSecure(
       InternetAddress.loopbackIPv4,
       0,

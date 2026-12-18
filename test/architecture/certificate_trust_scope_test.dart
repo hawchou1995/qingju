@@ -9,4 +9,44 @@ void main() {
         .map((match) => match.group(1)).toList();
     expect(anchors, unorderedEquals(['system', 'user']));
   });
+
+  test('生产代码不再引用随包共享代理 CA 或编译内嵌私钥', () {
+    for (final path in [
+      'lib/services/network/doh_proxy/proxy_certificate.dart',
+      'lib/services/network/doh_proxy/windows_cert_trust_service.dart',
+      'core/net_core/src/cert.rs',
+      'core/net_core/src/core.rs',
+    ]) {
+      final source = File(path).readAsStringSync();
+      expect(source.contains('assets/certs/proxy_ca.pem'), isFalse, reason: path);
+      expect(source.contains('embedded_ca'), isFalse, reason: path);
+      expect(source.contains('CA_KEY_PEM'), isFalse, reason: path);
+    }
+    expect(File('pubspec.yaml').readAsStringSync().contains('assets/certs/'), isFalse);
+  });
+
+  test('设置页不再提供共享 CA 切换入口', () {
+    final source = File(
+      'lib/pages/network_settings_page/widgets/doh_settings_card.dart',
+    ).readAsStringSync();
+    expect(source.contains('_togglePerDevice'), isFalse);
+    expect(source.contains('setUsePerDevice'), isFalse);
+    expect(source.contains('CertPreferenceService'), isFalse);
+    expect(source.contains('_perDeviceEnabled'), isFalse);
+    expect(source.contains('Platform.isIOS || Platform.isWindows'), isTrue);
+  });
+
+  test('构建脚本不再调用已移除的 gen_ca 证书生成入口', () {
+    final source = File(
+      'scripts/ci/flatpak/prepare_source_tree.sh',
+    ).readAsStringSync();
+    expect(source.contains('gen_ca'), isFalse);
+    expect(source.contains('Generating CA certificates'), isFalse);
+
+    // mise.toml 也不得再引用已删除的 certs 任务或残留证书说明。
+    final mise = File('mise.toml').readAsStringSync();
+    expect(mise.contains('[tasks.certs]'), isFalse);
+    expect(mise.contains('dart tool/cli.dart certs'), isFalse);
+    expect(mise.contains('证书'), isFalse);
+  });
 }

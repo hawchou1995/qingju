@@ -59,9 +59,6 @@ Future<void> main(List<String> args) async {
         force: rest.contains('--force'),
       );
       return;
-    case 'certs':
-      await project_prep.runProjectPrep(const ['certs']);
-      return;
     case 'doctor':
       await project_prep.runProjectPrep(
         ['doctor', ...rest],
@@ -174,12 +171,11 @@ const _usage = '''
 常用命令（不与 mise 内置命令重名时可直接 mise <command>，重名的 sync/doctor 用 mise r <command>）:
   init            新克隆 / 新 worktree 一键初始化（子模块 + SDK 链接 + bootstrap + sync）
   bootstrap       初始化 workspace 依赖与链接
-  sync            同步依赖、l10n、证书与 IDE SDK 链接
+  sync            同步依赖、l10n 与 IDE SDK 链接
   sdk:link        把当前 Flutter SDK 链接到 .tooling/flutter_sdk
   patches         准备或校验第三方 pub 包本地补丁（支持 --check / --force）
   doctor          检查开发环境与生成产物
   l10n            生成国际化代码（支持 --force / --check）
-  certs           生成并同步代理证书资源
   dev             执行 flutter run（支持 macos/windows/linux/ios/android/chrome 简写）
   build           执行 flutter build
   drive           执行 flutter drive

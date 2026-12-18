@@ -72,8 +72,6 @@ jobs:
       - name: Prepare dependencies and localization
         run: |
           dart tool/project_prep.dart test
-          # 单测不创建生产 CA；仅补齐 pubspec 声明的空资源目录。
-          mkdir -p assets/certs
       - name: Run targeted regressions, architecture guards and analysis
         run: python3 tool/ci/network_checks.py dart
 

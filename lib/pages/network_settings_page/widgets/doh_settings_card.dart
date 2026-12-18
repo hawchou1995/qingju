@@ -6,7 +6,6 @@ import 'package:app_icons/app_icons.dart';
 
 import '../../../l10n/s.dart';
 import '../../../services/network/doh/network_settings_service.dart';
-import '../../../services/network/doh_proxy/cert_preference_service.dart';
 import '../../../services/network/doh_proxy/per_device_cert_service.dart';
 import '../../../services/network/doh_proxy/windows_cert_trust_service.dart';
 import '../../../services/network/vpn_auto_toggle_service.dart';
@@ -39,12 +38,10 @@ class DohSettingsCard extends StatelessWidget {
       ]),
       builder: (context, _) {
         final settings = service.notifier.value;
-        final isApplying = service.isApplying.value;
         final isSuppressedByVpn =
             vpnService.enabled && vpnService.isDohSuppressed;
         return _DohSettingsCardInner(
           settings: settings,
-          isApplying: isApplying,
           isSuppressedByVpn: isSuppressedByVpn,
           webViewEnabled: WebViewAdapterSettingsService.instance.enabled,
         );
@@ -56,13 +53,11 @@ class DohSettingsCard extends StatelessWidget {
 class _DohSettingsCardInner extends StatelessWidget {
   const _DohSettingsCardInner({
     required this.settings,
-    required this.isApplying,
     required this.webViewEnabled,
     this.isSuppressedByVpn = false,
   });
 
   final NetworkSettings settings;
-  final bool isApplying;
   final bool webViewEnabled;
   final bool isSuppressedByVpn;
 
@@ -142,8 +137,8 @@ class _DohSettingsCardInner extends StatelessWidget {
 
         // 仅在开启 DOH 后显示以下内容
         if (settings.dohEnabled) ...[
-          // 证书引导（iOS: 安装引导，其他平台: per-device 开关；macOS 钥匙串自动处理）
-          if (!Platform.isMacOS) _CertGuide(isApplying: isApplying),
+          // 证书引导仅 iOS/Windows 需要；Android/Linux/macOS 不显示安装流程。
+          if (Platform.isIOS || Platform.isWindows) const _CertGuide(),
 
           // 更多设置入口
           ListTile(
@@ -205,12 +200,9 @@ Future<bool> ensureWindowsCertTrusted(BuildContext context) async {
 
 /// 证书引导 Widget
 ///
-/// iOS（强制 per-device）：显示安装引导
-/// 其他平台：显示 per-device 证书开关
+/// 仅 iOS 与 Windows 需要显示设备 CA 安装引导。
 class _CertGuide extends StatefulWidget {
-  const _CertGuide({required this.isApplying});
-
-  final bool isApplying;
+  const _CertGuide();
 
   @override
   State<_CertGuide> createState() => _CertGuideState();
@@ -219,7 +211,6 @@ class _CertGuide extends StatefulWidget {
 class _CertGuideState extends State<_CertGuide> {
   bool _installed = false;
   bool _loading = true;
-  bool _perDeviceEnabled = false;
 
   @override
   void initState() {
@@ -228,42 +219,24 @@ class _CertGuideState extends State<_CertGuide> {
   }
 
   Future<void> _loadState() async {
-    if (CertPreferenceService.isPerDeviceRequired) {
-      // iOS: 需要安装引导; macOS: 钥匙串自动处理，无需引导
-      if (Platform.isIOS) {
-        final installed = await PerDeviceCertService.instance.isCertInstalled();
-        if (mounted) {
-          setState(() {
-            _installed = installed;
-            _loading = false;
-          });
-        }
-      } else if (Platform.isWindows) {
-        // Windows: per-device 强制(共享内置 CA 绝不进系统信任库),
-        // 仍需检测设备 CA 是否已进用户根信任库并给出安装引导
-        final installed = await WindowsCertTrustService.instance.isInstalled();
-        if (mounted) {
-          setState(() {
-            _installed = installed;
-            _loading = false;
-          });
-        }
-      } else {
-        // macOS: per-device 强制启用，钥匙串自动添加，不显示引导
-        if (mounted) {
-          setState(() {
-            _loading = false;
-          });
-        }
-      }
-    } else {
-      final usePerDevice = await CertPreferenceService.usePerDevice();
+    if (Platform.isIOS) {
+      final installed = await PerDeviceCertService.instance.isCertInstalled();
       if (mounted) {
         setState(() {
-          _perDeviceEnabled = usePerDevice;
+          _installed = installed;
           _loading = false;
         });
       }
+    } else if (Platform.isWindows) {
+      final installed = await WindowsCertTrustService.instance.isInstalled();
+      if (mounted) {
+        setState(() {
+          _installed = installed;
+          _loading = false;
+        });
+      }
+    } else if (mounted) {
+      setState(() => _loading = false);
     }
   }
 
@@ -282,28 +255,13 @@ class _CertGuideState extends State<_CertGuide> {
     }
   }
 
-  Future<void> _togglePerDevice(bool value) async {
-    await CertPreferenceService.setUsePerDevice(value);
-    if (mounted) setState(() => _perDeviceEnabled = value);
-
-    // 重启代理以应用新证书
-    await NetworkSettingsService.instance.restartProxy();
-  }
-
   @override
   Widget build(BuildContext context) {
     if (_loading) return const SizedBox.shrink();
 
     final theme = Theme.of(context);
-
     final l10n = context.l10n;
 
-    // macOS: per-device 强制但钥匙串自动处理，不显示引导
-    if (Platform.isMacOS) {
-      return const SizedBox.shrink();
-    }
-
-    // iOS: 强制 per-device，显示安装引导
     if (Platform.isIOS) {
       return ListTile(
         leading: Icon(
@@ -332,9 +290,6 @@ class _CertGuideState extends State<_CertGuide> {
       );
     }
 
-    // Windows: per-device 强制,不显示开关;网关 MITM 依赖系统信任库,
-    // 未安装 CA 时 WebView2 全部握手失败,必须给出安装引导
-    // (certutil 用户级安装,系统弹框确认)
     if (Platform.isWindows) {
       return ListTile(
         leading: Icon(
@@ -363,24 +318,6 @@ class _CertGuideState extends State<_CertGuide> {
       );
     }
 
-    // 其他平台: per-device 证书开关
-    return M3eSwitchListTile(
-      secondary: Icon(
-        _perDeviceEnabled
-            ? Symbols.verified_user_rounded
-            : Symbols.security_rounded,
-        color: _perDeviceEnabled
-            ? context.emphasis.selected
-            : theme.colorScheme.onSurfaceVariant,
-      ),
-      title: Text(l10n.dohSettings_perDeviceCert),
-      subtitle: Text(
-        _perDeviceEnabled
-            ? l10n.dohSettings_perDeviceCertEnabledDesc
-            : l10n.dohSettings_perDeviceCertDisabledDesc,
-      ),
-      value: _perDeviceEnabled,
-      onChanged: widget.isApplying ? null : _togglePerDevice,
-    );
+    return const SizedBox.shrink();
   }
 }
