@@ -92,7 +92,7 @@ jobs:
       - name: Install native build and local TLS test dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y cmake clang libclang-dev pkg-config libgnutls28-dev
+          sudo apt-get install -y cmake clang libclang-dev pkg-config libgnutls28-dev fonts-noto-cjk fonts-dejavu-core
       - name: Run Core tests with local sockets and reject zero tests
         run: python3 tool/ci/network_checks.py rust
 

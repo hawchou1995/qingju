@@ -114,9 +114,6 @@ Future<void> _nativePrepare(List<String> args) async {
   final macOsArch = _parseMacOsArch(args);
 
   switch (target) {
-    case 'certs':
-      await _runProjectPrep('certs');
-      return;
     case 'auto':
       await _prepareAutoNative(mode, androidTargets);
       return;
@@ -133,14 +130,12 @@ Future<void> _nativePrepare(List<String> args) async {
       await _prepareLinuxNative(mode);
       return;
     case 'android':
-      await _runProjectPrep('certs');
       await _prepareAndroidNative(mode, androidTargets);
       return;
     case 'ios':
       await _prepareIosNative(mode);
       return;
     case 'all':
-      await _runProjectPrep('certs');
       if (Platform.isWindows) {
         await _prepareWindowsNative(mode);
         await _prepareAndroidNative(mode, androidTargets);
@@ -1597,7 +1592,7 @@ const _usage = '''
   dart tool/project_tasks.dart app:rebuild <flutter build args...>
   dart tool/project_tasks.dart test:all [flutter test args...]
   dart tool/project_tasks.dart run:prepare [--debug|--release|--profile] [--target-platform=<platforms>]
-  dart tool/project_tasks.dart native:prepare [certs|auto|desktop|windows|macos|linux|android|ios|all] [--debug|--release|--profile] [--arch=arm64|x86_64]
+  dart tool/project_tasks.dart native:prepare [auto|desktop|windows|macos|linux|android|ios|all] [--debug|--release|--profile] [--arch=arm64|x86_64]
   dart tool/project_tasks.dart native:doctor [--target-platform=android-arm64,android-arm,android-x64]
   dart tool/project_tasks.dart release:prepare [--skip-analyze] [--skip-test] [--full-analyze] [--full-test] [--strict-analyze]
 ''';

@@ -49,4 +49,42 @@ void main() {
     expect(mise.contains('dart tool/cli.dart certs'), isFalse);
     expect(mise.contains('证书'), isFalse);
   });
+
+  test('项目任务与活跃工具不再暴露或调用已移除的独立 certs 子命令', () {
+    final tasks = File('tool/project_tasks.dart').readAsStringSync();
+    expect(tasks.contains("_runProjectPrep('certs')"), isFalse);
+    expect(tasks.contains("case 'certs':"), isFalse);
+    expect(tasks.contains('native:prepare [certs|'), isFalse);
+
+    // 其他活跃工具、构建脚本与工作流也不得再暴露或调用独立 certs 子命令。
+    final standaloneCerts = RegExp(
+      r'''runProjectPrep\(\s*(?:const\s*)?\[\s*['"]certs['"]|_runProjectPrep\(\s*['"]certs['"]|case\s+['"]certs['"]\s*:|project_prep\.dart['"]?\s+certs\b|native:prepare\s+certs\b|tool/cli\.dart\s+certs\b''',
+    );
+    final offenders = <String>[];
+    for (final root in ['tool', 'scripts', '.github']) {
+      final dir = Directory(root);
+      if (!dir.existsSync()) {
+        continue;
+      }
+      for (final entity in dir.listSync(recursive: true, followLinks: false)) {
+        if (entity is! File) {
+          continue;
+        }
+        final path = entity.path.replaceAll('\\', '/');
+        if (path == 'tool/project_tasks.dart') {
+          continue;
+        }
+        if (!RegExp(
+          r'\.(dart|sh|ya?ml|py|toml|ps1|bat|cmd|xml)$',
+        ).hasMatch(path)) {
+          continue;
+        }
+        final source = entity.readAsStringSync();
+        if (standaloneCerts.hasMatch(source)) {
+          offenders.add(path);
+        }
+      }
+    }
+    expect(offenders, isEmpty);
+  });
 }
